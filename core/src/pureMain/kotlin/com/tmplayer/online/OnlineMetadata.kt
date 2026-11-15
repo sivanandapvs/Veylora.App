@@ -174,10 +174,7 @@ class OnlineMetadata(
         remembered(key)?.let { return it }
         return lockFor(key).withLock {
             remembered(key)?.let { return@withLock it }
-            val retryKey = key + "|" + print(activeKey(store.now))
-            if (query.torBoxKey != null && (torBoxRetry[retryKey] ?: 0L) > now()) return@withLock MetaResult.Unavailable
             val (result, keep) = resolve(query, lang)
-            if (query.torBoxKey != null && result == MetaResult.Unavailable) torBoxRetry[retryKey] = now() + 30_000L
             if (keep) {
                 cache.putAnswer(key, result)
                 memory[key] = result
@@ -246,8 +243,6 @@ class OnlineMetadata(
         return PosterChoices.Found(choices)
     }
 
-    private val torBoxRetry = LruMap<String, Long>(MEMORY_ENTRIES)
-
     private fun remembered(key: String): MetaResult? {
         memory[key]?.let { return it }
         val stored = cache.answer(key) ?: return null
@@ -265,14 +260,11 @@ class OnlineMetadata(
         if (query.wantsEpisode) {
             val show = lookup(query.showOnly())
             if (show !is MetaResult.Found) return show to (show is MetaResult.NoMatch)
-            if (show.info.kind != MetaKind.Show) return show to true
             val (episode, complete) = episodeFor(show.info, query, lang)
             return MetaResult.Found(show.info.copy(episode = episode)) to complete
         }
-        if (query.torBoxKey != null) return resolveTorBox(query, lang)
         var blocked = false
         val order = when {
-            query.imdbId != null || query.explicitKind != null -> listOf(MetaProvider.Tmdb)
             query.kind == MetaKind.Film && query.anime -> listOf(MetaProvider.Tmdb, MetaProvider.AniList, MetaProvider.Omdb)
             query.kind == MetaKind.Film -> listOf(MetaProvider.Tmdb, MetaProvider.Omdb)
             query.anime -> listOf(MetaProvider.AniList, MetaProvider.Tmdb, MetaProvider.TvMaze, MetaProvider.Omdb)
@@ -280,7 +272,7 @@ class OnlineMetadata(
         }
         for (provider in order) {
             when (val outcome = ask(provider, query, lang)) {
-                is Outcome.Found -> return MetaResult.Found(outcome.info) to true
+                is Outcome.Found -> return MetaResult.Found(outcome.info) to !blocked
                 Outcome.Nothing -> Unit
                 Outcome.Blocked -> blocked = true
             }
@@ -303,6 +295,7 @@ class OnlineMetadata(
             MetaProvider.Tmdb -> if (!tmdbUsable(s)) Outcome.Blocked else tmdbLookup(activeKey(s), query, lang)
             MetaProvider.TvMaze -> tvmazeLookup(query)
             MetaProvider.AniList -> anilistLookup(query)
+            MetaProvider.Omdb -> omdbLookup(query)
         }
     }
 
@@ -339,18 +332,10 @@ class OnlineMetadata(
         var film = query.kind == MetaKind.Film
         // The match as the English search gave it, when that is where it was found.
         var inEnglish: MetaCandidate? = null
-        val linked = if (query.tmdbId == null && query.imdbId != null) {
-            val reply = retrying { tmdb.findByImdb(key, query.imdbId) }
+        var candidate: MetaCandidate = if (query.tmdbId != null) {
+            val reply = retrying { if (film) tmdb.movie(key, query.tmdbId.toString(), lang) else tmdb.tv(key, query.tmdbId.toString(), lang) }
             trouble(MetaProvider.Tmdb, reply, key)?.let { return it }
-            (reply as MetaReply.Ok).value.singleOrNull() ?: return Outcome.Nothing
-        } else null
-        film = query.explicitKind?.let { it == MetaKind.Film } ?: linked?.first ?: film
-        var candidate: MetaCandidate = if (query.tmdbId != null || linked != null) {
-            linked?.second ?: run {
-                val reply = retrying { if (film) tmdb.movie(key, query.tmdbId.toString(), lang) else tmdb.tv(key, query.tmdbId.toString(), lang) }
-                trouble(MetaProvider.Tmdb, reply, key)?.let { return it }
-                (reply as MetaReply.Ok).value
-            }
+            (reply as MetaReply.Ok).value
         } else {
             // In another language the titles TMDB answers with are that language's, or the original
             // where nobody translated it ("Le Fabuleux Destin d'Amélie Poulain" in Arabic), and a
@@ -381,7 +366,7 @@ class OnlineMetadata(
             found ?: return Outcome.Nothing
         }
         var poster = candidate.posterUrl
-        run {
+        if (lang != ENGLISH) {
             // The title in the UI language, and its poster chosen by [MetaRules.poster] rather than
             // whichever one TMDB names for this language: one call, with the posters appended. A
             // failure here keeps what the search said.
@@ -389,18 +374,12 @@ class OnlineMetadata(
             val imageLanguages = listOf(ui, "en", "null", candidate.originalLanguage.lowercase()).filter { it.isNotBlank() }.distinct()
             val localized = retrying { tmdb.localized(key, film, candidate.id, lang, imageLanguages) }
             if (localized is MetaReply.Ok) {
-                val (local, posters, backdrops) = localized.value
+                val (local, posters) = localized.value
                 val original = local.originalLanguage.ifBlank { candidate.originalLanguage }
-                poster = MetaRules.poster(posters, lang, original)?.let { tmdb.rankedImageUrl(key, it, true) }
-                    ?: (local.posterUrl ?: poster).takeIf { posters.isEmpty() }
+                poster = MetaRules.poster(posters, lang, original)?.let { tmdb.posterUrl(it) } ?: local.posterUrl ?: poster
                 candidate = local.copy(
-                    names = listOf(local.names.firstOrNull().orEmpty().ifBlank { candidate.names.firstOrNull().orEmpty() },
-                        local.names.getOrNull(1).orEmpty().ifBlank { candidate.names.getOrNull(1).orEmpty() }),
-                    date = local.date ?: candidate.date,
-                    year = local.year ?: candidate.year,
-                    overview = local.overview.ifBlank { if (inEnglish == null) candidate.overview else "" },
-                    backdropUrl = MetaRules.backdrop(backdrops, lang, original)?.let { tmdb.rankedImageUrl(key, it, false) }
-                        ?: (local.backdropUrl ?: candidate.backdropUrl).takeIf { backdrops.isEmpty() },
+                    names = (local.names + candidate.names).filter { it.isNotBlank() }.distinct(),
+                    backdropUrl = local.backdropUrl ?: candidate.backdropUrl,
                     originalLanguage = original,
                 )
             } else if (inEnglish != null) {
@@ -421,111 +400,6 @@ class OnlineMetadata(
         return Outcome.Found(info(query, candidate, film, poster, overview, overviewLang))
     }
 
-    private suspend fun resolveTorBox(query: MetaQuery, lang: String): Pair<MetaResult, Boolean> {
-        val stableKey = "TorBoxIdentity-v1|" + query.torBoxKey + "|" + query.correctionTitle.orEmpty()
-        val identityKey = if (query.tmdbId != null || query.imdbId != null) {
-            listOf(stableKey, query.tmdbId, query.imdbId, query.explicitKind, query.manuallyChosen).joinToString("|")
-        } else stableKey
-        val saved = (cache.answer(identityKey) as? MetaResult.Found)?.info
-        val offline = saved?.let { MetaResult.Found(it) } ?: MetaResult.Unavailable
-        val settings = store.now
-        if (!tmdbUsable(settings) || paused(MetaProvider.Tmdb)) {
-            return offline to false
-        }
-        val key = activeKey(settings)
-        val kinds = when {
-            query.explicitKind != null -> listOf(query.explicitKind == MetaKind.Film)
-            query.kind == MetaKind.Show -> listOf(false)
-            else -> listOf(true, false)
-        }
-        val selected = when {
-            saved != null -> (saved.kind == MetaKind.Film) to saved.id
-            query.tmdbId != null && kinds.size == 1 -> kinds.single() to query.tmdbId.toString()
-            query.tmdbId != null -> {
-                val matches = mutableListOf<Pair<Boolean, MetaCandidate>>()
-                for (film in kinds) {
-                    val reply = retrying {
-                        if (film) tmdb.movie(key, query.tmdbId.toString(), lang) else tmdb.tv(key, query.tmdbId.toString(), lang)
-                    }
-                    if (trouble(MetaProvider.Tmdb, reply, key) == Outcome.Blocked) return MetaResult.Unavailable to false
-                    if (reply is MetaReply.Ok) matches += film to reply.value
-                }
-                (matches.singleOrNull() ?: matches.filter { (_, candidate) -> torBoxScore(query, candidate) > 0 }.singleOrNull())
-                    ?.let { (film, candidate) -> film to candidate.id }
-            }
-            query.imdbId != null -> {
-                val reply = retrying { tmdb.findByImdb(key, query.imdbId) }
-                if (trouble(MetaProvider.Tmdb, reply, key) == Outcome.Blocked) return MetaResult.Unavailable to false
-                (reply as? MetaReply.Ok)?.value?.filter { it.first in kinds }?.singleOrNull()?.let { it.first to it.second.id }
-            }
-            else -> {
-                val results = mutableListOf<Pair<Boolean, MetaCandidate>>()
-                val names = listOf(query.title to query.year, query.transferTitle.orEmpty() to query.transferYear)
-                    .filter { (title, year) -> title.isNotBlank() && (title.any(Char::isLetter) || year != null) }
-                    .distinctBy { (title, year) -> MetaMatch.normalise(title) to year }
-                for ((title, year) in names) {
-                    for (film in kinds) {
-                        for (language in listOf(lang, ENGLISH).distinct()) {
-                            val searchYear = year.takeIf { film || query.kind != MetaKind.Show }
-                            val reply = retrying {
-                                if (film) tmdb.searchMovie(key, title, searchYear, language)
-                                else tmdb.searchTv(key, title, searchYear, language)
-                            }
-                            if (trouble(MetaProvider.Tmdb, reply, key) == Outcome.Blocked) return MetaResult.Unavailable to false
-                            if (reply is MetaReply.Ok) results += reply.value.map { film to it }
-                            if (reply is MetaReply.Ok && reply.value.any { torBoxScore(query, it) > 0 }) break
-                        }
-                    }
-                }
-                val ranked = results.filter { it.second.id.toIntOrNull()?.let { id -> id > 0 } == true }
-                    .groupBy { it.first to it.second.id }
-                    .mapValues { (_, variants) -> variants.maxOf { torBoxScore(query, it.second) } }
-                    .filterValues { it > 0 }
-                val best = ranked.values.maxOrNull()
-                ranked.filterValues { it == best }.keys.singleOrNull()
-            }
-        } ?: return MetaResult.NoMatch to true
-
-        val (film, id) = selected
-        val detailsKey = "TorBoxDetails-v1|" + film + "|" + id + "|" + lang
-        val result = lockFor(detailsKey).withLock {
-            remembered(detailsKey)?.let { return@withLock it }
-            val details = query.copy(tmdbId = id.toIntOrNull(), kind = if (film) MetaKind.Film else MetaKind.Show,
-                explicitKind = if (film) MetaKind.Film else MetaKind.Show)
-            if (details.tmdbId == null) return@withLock MetaResult.NoMatch
-            when (val outcome = tmdbLookup(key, details, lang)) {
-                is Outcome.Found -> MetaResult.Found(outcome.info).also {
-                    cache.putAnswer(detailsKey, it)
-                    memory[detailsKey] = it
-                }
-                Outcome.Nothing -> MetaResult.NoMatch
-                Outcome.Blocked -> MetaResult.Unavailable
-            }
-        }
-        if (result is MetaResult.Found) {
-            cache.putAnswer(identityKey, result)
-            // A provider-supplied ID can disappear from a renamed file. Keep the confirmed title
-            // under the source identity as well, without replacing its automatic match on a manual pick.
-            if (!query.manuallyChosen && identityKey != stableKey) cache.putAnswer(stableKey, result)
-        }
-        if (result !is MetaResult.Found && saved != null) return MetaResult.Found(saved) to false
-        return result to (result != MetaResult.Unavailable)
-    }
-
-    private fun torBoxScore(query: MetaQuery, candidate: MetaCandidate): Int {
-        val names = candidate.names.map(MetaMatch::normalise).filter { it.isNotBlank() }
-        val episodic = query.kind == MetaKind.Show
-        fun score(title: String?, year: Int?): Int {
-            if (title.isNullOrBlank() || MetaMatch.normalise(title) !in names) return 0
-            return when {
-                year != null && year == candidate.year -> 3
-                episodic && (year == null || candidate.year?.let { it <= year } == true) -> 1
-                else -> 0
-            }
-        }
-        return maxOf(score(query.title, query.year), score(query.transferTitle, query.transferYear))
-    }
-
     private fun info(query: MetaQuery, candidate: MetaCandidate, film: Boolean, poster: String?, overview: String, overviewLang: String) = MetaInfo(
         provider = MetaProvider.Tmdb,
         id = candidate.id,
@@ -536,8 +410,6 @@ class OnlineMetadata(
         posterUrl = poster,
         backdropUrl = candidate.backdropUrl,
         language = overviewLang,
-        originalTitle = candidate.names.getOrNull(1)?.takeIf { it.isNotBlank() },
-        date = candidate.date,
     )
 
     private sealed interface SearchOutcome {
@@ -569,10 +441,9 @@ class OnlineMetadata(
 
     private suspend fun tvmazeLookup(query: MetaQuery): Outcome {
         if (query.kind != MetaKind.Show) return Outcome.Nothing
-        val reply = retrying { tvmaze.show(query.title) }
+        val reply = retrying { tvmaze.search(query.title) }
         trouble(MetaProvider.TvMaze, reply)?.let { return it }
-        val show = (reply as MetaReply.Ok).value ?: return Outcome.Nothing
-        if (!MetaMatch.accepts(query.title, query.year, show.names, show.year, show = true)) return Outcome.Nothing
+        val show = MetaPick.best(query, (reply as MetaReply.Ok).value, show = true) ?: return Outcome.Nothing
         return Outcome.Found(
             MetaInfo(
                 provider = MetaProvider.TvMaze,
@@ -585,6 +456,28 @@ class OnlineMetadata(
                 language = ENGLISH,
             ),
         )
+    }
+
+    private suspend fun omdbLookup(query: MetaQuery): Outcome {
+        if (!omdbUsable()) return Outcome.Nothing
+        val settings = store.now
+        val key = activeOmdbKey(settings)
+        return when (val reply = retrying { omdb.title(key, query.title, query.kind == MetaKind.Show) }) {
+            is MetaReply.Ok -> {
+                val candidate = reply.value
+                if (candidate == null || !MetaMatch.accepts(query.title, query.year, candidate.names, candidate.year, query.kind == MetaKind.Show)) Outcome.Nothing
+                else Outcome.Found(MetaInfo(MetaProvider.Omdb, candidate.id, query.kind, candidate.names.first(), candidate.year, candidate.overview, candidate.posterUrl))
+            }
+            MetaReply.Refused -> {
+                if (settings.omdbKey.isNotBlank()) store.update { it.copy(omdbRefusedKey = print(key)) } else omdbPausedUntil = nextDay()
+                Outcome.Blocked
+            }
+            is MetaReply.Throttled -> {
+                omdbPausedUntil = if (reply.retryAfterMs == OmdbApi.SPENT) nextDay() else now() + reply.retryAfterMs
+                Outcome.Blocked
+            }
+            is MetaReply.Failed -> Outcome.Blocked
+        }
     }
 
     private suspend fun anilistLookup(query: MetaQuery): Outcome {
@@ -614,12 +507,11 @@ class OnlineMetadata(
     private suspend fun episodeFor(show: MetaInfo, query: MetaQuery, lang: String): Pair<MetaEpisode?, Boolean> {
         val season = query.season ?: 1
         val number = query.episode ?: return null to true
-        if (paused(show.provider)) return null to false
         return when (show.provider) {
             MetaProvider.Tmdb -> {
                 // Resolve the TVmaze identifier independently; a TMDB id is never a TVmaze id.
                 var mazeComplete = true
-                if (query.torBoxKey == null && !query.anime && !paused(MetaProvider.TvMaze)) {
+                if (!query.anime && !paused(MetaProvider.TvMaze)) {
                     when (val match = tvmazeLookup(query.showOnly())) {
                         is Outcome.Found -> {
                             val episode = retrying { tvmaze.episode(match.info.id, season, number) }
@@ -632,9 +524,9 @@ class OnlineMetadata(
                         Outcome.Blocked -> mazeComplete = false
                         Outcome.Nothing -> Unit
                     }
-                } else if (query.torBoxKey == null && !query.anime) mazeComplete = false
+                } else if (!query.anime) mazeComplete = false
                 val s = store.now
-                if (!tmdbUsable(s)) return null to false
+                if (!tmdbUsable(s) || paused(MetaProvider.Tmdb)) return null to false
                 val key = activeKey(s)
                 val reply = retrying { tmdb.episode(key, show.id, season, number, lang) }
                 if (reply is MetaReply.Failed && reply.code == 404) return null to true
@@ -649,15 +541,24 @@ class OnlineMetadata(
                         )
                     }
                 }
-                episode to true
+                episode to mazeComplete
             }
             MetaProvider.TvMaze -> {
-                val reply = retrying { tvmaze.episode(show.id, season, number) }
-                trouble(MetaProvider.TvMaze, reply)?.let { return null to false }
-                (reply as MetaReply.Ok).value to true
+                val reply = if (paused(MetaProvider.TvMaze)) MetaReply.Throttled(0) else retrying { tvmaze.episode(show.id, season, number) }
+                val problem = if (paused(MetaProvider.TvMaze)) Outcome.Blocked else trouble(MetaProvider.TvMaze, reply)
+                if (problem == null) (reply as MetaReply.Ok).value?.let { return it to true }
+                val complete = problem != Outcome.Blocked
+                val s = store.now
+                if (!tmdbUsable(s) || paused(MetaProvider.Tmdb)) return null to false
+                val match = tmdbLookup(activeKey(s), query.showOnly().copy(tmdbId = null), lang)
+                if (match !is Outcome.Found || match.info.kind != MetaKind.Show) return null to (complete && match == Outcome.Nothing)
+                val episode = retrying { tmdb.episode(activeKey(s), match.info.id, season, number, lang) }
+                if (episode is MetaReply.Failed && episode.code == 404) return null to complete
+                trouble(MetaProvider.Tmdb, episode, activeKey(s))?.let { return null to false }
+                (episode as MetaReply.Ok).value to complete
             }
             // AniList lists no episodes; the show's own words stand for each one.
-            MetaProvider.AniList -> null to true
+            MetaProvider.AniList, MetaProvider.Omdb -> null to true
         }
     }
 
@@ -705,6 +606,7 @@ class OnlineMetadata(
             cache.skipTimes(key)?.let { return@withLock it }
             val reply = when (info.provider) {
                 MetaProvider.Tmdb -> skipApi.theIntroDb(info.id, null, null, season, episode)
+                MetaProvider.Omdb -> skipApi.theIntroDb(null, info.id, null, season, episode)
                 MetaProvider.TvMaze -> {
                     val ids = providerExtras(info) ?: return@withLock emptyList()
                     if (ids.imdbId == null && ids.tvdbId == null) return@withLock emptyList()
@@ -750,9 +652,6 @@ class OnlineMetadata(
      */
     suspend fun matched(item: MediaItem, name: com.tmplayer.data.ParsedName, info: MetaInfo): MatchedMeta? {
         chosen(item, info)?.let { return it }
-        if (item.identity is com.tmplayer.data.MediaIdentity.TorBox && info.provider == MetaProvider.Tmdb) {
-            return MatchedMeta(info, MatchBasis.TorBoxResolved)
-        }
         MetaConfidence.basis(name, info)?.let { return MatchedMeta(info, it) }
         if (!MetaConfidence.needsRuntime(name, info, item.durationSec)) return null
         val key = runtimeKey(item, name, info)
@@ -771,9 +670,6 @@ class OnlineMetadata(
      */
     fun peekMatched(item: MediaItem, name: com.tmplayer.data.ParsedName, info: MetaInfo): MatchedMeta? {
         chosen(item, info)?.let { return it }
-        if (item.identity is com.tmplayer.data.MediaIdentity.TorBox && info.provider == MetaProvider.Tmdb) {
-            return MatchedMeta(info, MatchBasis.TorBoxResolved)
-        }
         MetaConfidence.basis(name, info)?.let { return MatchedMeta(info, it) }
         if (!MetaConfidence.needsRuntime(name, info, item.durationSec)) return null
         return runtimeVerdicts[runtimeKey(item, name, info)]?.matched
@@ -1007,6 +903,7 @@ class OnlineMetadata(
             }
             MetaProvider.TvMaze -> reply = retrying { tvmaze.extras(info.id) }
             MetaProvider.AniList -> reply = retrying { anilist.extras(info.id) }
+            MetaProvider.Omdb -> return MetaExtras(imdbId = info.id)
         }
         return when (trouble(info.provider, reply, key)) {
             null -> (reply as MetaReply.Ok).value
@@ -1082,7 +979,7 @@ class OnlineMetadata(
                     }
                     found
                 }
-                MetaProvider.AniList -> null
+                MetaProvider.AniList, MetaProvider.Omdb -> null
             }
         }
     }
