@@ -1,5 +1,6 @@
 package com.tmplayer.online
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,6 +84,129 @@ class OnlineMetadataTest {
         "bannerImage":"https://s4.anilist.co/fb.jpg"}]}}}"""
 
     // ---- matching ---------------------------------------------------------------------------
+
+    private fun cloud(name: String, transfer: String, fileId: Long = 4, markers: String = "") =
+        com.tmplayer.torbox.TorBoxMedia(com.tmplayer.torbox.TorBoxFile(
+            torrentId = 12, fileId = fileId, name = name, size = 100, added = "", ready = true,
+            transferName = transfer, metadataMarkers = markers,
+        )).toMediaItem()
+
+    @Test
+    fun torBoxConsidersBothNamesAndKeepsTheMatchAfterARename() = runBlocking {
+        http.on("search/movie?query=Big+Buck+Bunny") { bunnySearch }
+        http.on("search/movie?query=An+Unrelated+Filename") { """{"results":[]}""" }
+        http.on("movie/10378") { """{"id":10378,"title":"Big Buck Bunny","release_date":"2008-04-10"}""" }
+        val item = cloud("An.Unrelated.Filename.2008.1080p.AV1.mkv", "Big.Buck.Bunny.2008.4K.DDP5.1-GRP")
+        val online = metadata()
+        val first = kotlinx.coroutines.coroutineScope {
+            val pending = List(2) { async { online.lookup(item.metaQuery!!) } }
+            pending.map { it.await() }
+        }
+        val info = (first[0] as MetaResult.Found).info
+        assertEquals(first[0], first[1])
+        assertEquals("10378", info.id)
+        assertEquals("2008-04-10", info.date)
+        assertNull(info.posterUrl)
+        assertEquals(1, http.count("search/movie?query=Big+Buck+Bunny"))
+        assertEquals(1, http.count("search/movie?query=An+Unrelated+Filename"))
+        val renamed = cloud("video.720p.mkv", "")
+        assertEquals(item.id, renamed.id)
+        val calls = http.requests.size
+        assertEquals(first[0], metadata(key = "").lookup(renamed.metaQuery!!))
+        assertEquals(calls, http.requests.size)
+        assertNotEquals(item.id, cloud(item.fileName, "", fileId = 5).id)
+    }
+
+    @Test
+    fun torBoxResolvesAnImdbShowAndUsesItsOwnTmdbEpisode() = runBlocking {
+        val item = cloud("S02E03.2160p.HEVC.Atmos.mkv", "Harbour.Notes.2021.S02.1080p", markers = "{imdb-tt1234567}")
+        val query = item.metaQuery!!
+        assertEquals("Harbour Notes", query.title)
+        assertEquals(2021, query.year)
+        assertEquals(2, query.season)
+        assertEquals(3, query.episode)
+        assertEquals("tt1234567", query.imdbId)
+        http.on("/find/tt1234567") { harbourSearch.replace("\"results\"", "\"tv_results\"") }
+        http.on("tv/555/season/2/episode/3") { harbourEpisode.dropLast(1) + ""","air_date":"2023-05-04","runtime":46}""" }
+        http.on("tv/555") { """{"id":555,"name":"Harbour Notes","first_air_date":"2021-03-01"}""" }
+        val online = metadata()
+        val info = (online.lookup(query) as MetaResult.Found).info
+        assertEquals(MetaKind.Show, info.kind)
+        assertEquals("Harbour Notes", info.title)
+        assertEquals("The Storm", info.episode?.name)
+        assertEquals("2023-05-04", info.episode?.airDate)
+        assertEquals(46, info.episode?.runtimeMin)
+        assertNull((online.lookup(query.showOnly()) as MetaResult.Found).info.episode)
+        assertEquals(0, http.count("tvmaze"))
+        assertEquals(0, http.count("search/"))
+        assertEquals(1, http.count("/find/tt1234567"))
+    }
+
+    @Test
+    fun torBoxDeclinesAnEqualMovieAndShowAndAcceptsAManualPick() = runBlocking {
+        http.on("search/movie") { bunnySearch }
+        http.on("search/tv") { bunnySearch.replace("\"title\"", "\"name\"").replace("\"release_date\"", "\"first_air_date\"").replace("10378", "7") }
+        http.on("movie/10378") { """{"id":10378,"title":"Big Buck Bunny"}""" }
+        val item = cloud("Big.Buck.Bunny.2008.480p.x265.AAC.mkv", "Big.Buck.Bunny.2008")
+        val query = item.metaQuery!!
+        val online = metadata()
+        assertEquals(MetaResult.NoMatch, online.lookup(query))
+        val correction = com.tmplayer.data.VideoCorrection(pick = com.tmplayer.data.PosterPick(
+            10378, posterUrl = "https://image.tmdb.org/t/p/w342/picked.jpg",
+        ), title = "My title")
+        val key = com.tmplayer.data.VideoCorrections.keyName(item)
+        assertEquals(item.id, com.tmplayer.data.VideoCorrections.idOf(key))
+        val pick = com.tmplayer.data.VideoCorrection.decode(correction.encode()).pick!!
+        assertEquals(correction.pick, pick)
+        val found = online.lookup(pick.forcing(query)) as MetaResult.Found
+        assertEquals("10378", found.info.id)
+    }
+
+    @Test
+    fun torBoxMatchesASeasonByTitleEvenWhenTheYearIsForTheSeason() = runBlocking {
+        val item = cloud("Harbour.Notes.S02E03.1080p.mkv", "Harbour.Notes.2023.S02.1080p")
+        http.on("search/tv") {
+            harbourSearch.replace(
+                """{"results":[""",
+                """{"results":[{"id":771,"name":"Harbor Notes","first_air_date":"2023-06-01"},""",
+            )
+        }
+        http.on("tv/555/season/2/episode/3") { harbourEpisode }
+        http.on("tv/555") { """{"id":555,"name":"Harbour Notes","first_air_date":"2021-03-01"}""" }
+        val info = (metadata().lookup(item.metaQuery!!) as MetaResult.Found).info
+        assertEquals("555", info.id)
+        assertEquals(2021, info.year)
+        assertEquals("The Storm", info.episode?.name)
+        assertEquals(0, http.count("search/movie"))
+    }
+
+    @Test
+    fun torBoxBacksOffAfterATemporaryFailure() = runBlocking {
+        http.on("search/movie", code = 503) { "{}" }
+        val query = cloud("Big.Buck.Bunny.2008.mkv", "").metaQuery!!
+        val online = metadata()
+        assertEquals(MetaResult.Unavailable, online.lookup(query))
+        assertEquals(2, http.count("search/movie"))
+        assertEquals(MetaResult.Unavailable, online.lookup(query))
+        assertEquals(2, http.count("search/movie"))
+        clock += 31_000
+        assertEquals(MetaResult.Unavailable, online.lookup(query))
+        assertEquals(4, http.count("search/movie"))
+    }
+
+    @Test
+    fun torBoxTypedTmdbLinkSkipsTextSearch() = runBlocking {
+        val item = cloud("Episode.S02E03.mkv", "Unknown", markers = "https://www.themoviedb.org/tv/555-harbour")
+        http.on("tv/555") { """{"id":555,"name":"Harbour Notes"}""" }
+        val query = item.metaQuery!!
+        assertEquals(555, query.tmdbId)
+        assertEquals(MetaKind.Show, query.explicitKind)
+        assertEquals("555", (metadata().lookup(query.showOnly()) as MetaResult.Found).info.id)
+        val renamedWithoutMarker = cloud("video.mkv", "").metaQuery!!
+        assertEquals("555", (metadata(key = "").lookup(renamedWithoutMarker) as MetaResult.Found).info.id)
+        assertEquals(0, http.count("search/"))
+        assertEquals(0, http.count("movie/"))
+    }
 
     @Test
     fun aFilmIsMatchedByTitleAndYear() = runBlocking {
