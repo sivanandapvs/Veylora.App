@@ -33,6 +33,24 @@ class EpisodeStepsTest {
     }
 
     @Test
+    fun spacedFilmPartsAdvanceAndStopAtTheEnd() = kotlinx.coroutines.test.runTest {
+        val first = video("Night Train Part 1.mkv")
+        val second = video("Night Train Part 2.mkv")
+        val third = video("Night Train Part 3.mkv")
+        val anotherChat = video("Night Train Part 4.mkv").copy(chatId = 8L)
+        val unrelated = video("Night Train Returns Part 4.mkv")
+        val items = listOf(third, unrelated, anotherChat, first, second)
+        val query = EpisodeNeighbours.showOf(first)
+        assertEquals("Night Train", query)
+        assertEquals(second.id, EpisodeNeighbours.lookUp(first, query!!, pages(items)).next?.id)
+        assertEquals(third.id, EpisodeNeighbours.around(second, items).next?.id)
+        assertNull(EpisodeNeighbours.around(third, items).next)
+        assertNull(EpisodeNeighbours.around(first, listOf(first, third)).next)
+        assertNull(EpisodeNeighbours.around(second, listOf(second, third)).next)
+        assertEquals("Coast Run", EpisodeNeighbours.showOf(video("Coast Run 2014 720p CD1.avi")))
+    }
+
+    @Test
     fun `the lookup keeps reading pages until both neighbours are found`() = kotlinx.coroutines.test.runTest {
         // E05 playing, E04 the newest post, E06 posted a hundred videos further back.
         val e04 = video("Harbour.Notes.S01E04.mkv")

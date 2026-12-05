@@ -4828,7 +4828,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 ?: runCatching { repository.topicOf(chatId, messageId) }.getOrDefault(0)
             // A page at a time until both neighbours are found: an episode posted a page away
             // from this one is still the next one.
-            val steps = EpisodeNeighbours.lookUp(here, show) { query, cursors ->
+            val steps = EpisodeNeighbours.lookUp(here.copy(topicId = topic), show) { query, cursors ->
                 runCatching { repository.mediaPage(chatId, cursors, query = query, topicId = topic) }.getOrNull()
             }
             _episodes.value = steps

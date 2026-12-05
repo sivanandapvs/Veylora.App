@@ -61,7 +61,8 @@ object EpisodeNeighbours {
             .filterIsInstance<ShelfEntry.Show>()
             .map { it.series }
             .firstOrNull { series -> series.episodes.any { holds(it, current) } }
-            ?: return partsAround(current, arranged) ?: LessonSteps.around(current, all) ?: EpisodeSteps(current = tagOf(current))
+            ?: return partsAround(current, arranged) ?: spacedPartsAround(current, all)
+                ?: LessonSteps.around(current, all) ?: EpisodeSteps(current = tagOf(current))
         val episodes = show.episodes
         val at = episodes.indexOfFirst { holds(it, current) }
         val before = episodes.getOrNull(at - 1)
@@ -104,6 +105,45 @@ object EpisodeNeighbours {
         )
     }
 
+    private data class FilmPart(val title: String, val number: Int)
+
+    private val spacedPart = Regex("""^(.+?)\s+(?:part|pt)\.?\s+(\d{1,2})\.mkv$""", RegexOption.IGNORE_CASE)
+
+    private fun spacedFilmPart(item: MediaItem): FilmPart? {
+        if (item.parsedName.isSeries || item.parsedName.extra != null ||
+            VideoCorrections.current[item.id]?.let { it.separate || it.title != null } == true
+        ) return null
+        val match = spacedPart.matchEntire(item.fileName) ?: return null
+        val number = match.groupValues[2].toInt().takeIf { it > 0 } ?: return null
+        return FilmPart(match.groupValues[1].trim(), number)
+    }
+
+    /**
+     * A terminal "Part 2" by itself can be a film's name. Require exact sibling filenames in the
+     * same chat and topic, with a contiguous sequence from Part 1, before using it for autoplay.
+     */
+    private fun spacedPartsAround(current: MediaItem, items: List<MediaItem>): EpisodeSteps? {
+        if (current.chatId == 0L || current.identity is MediaIdentity.TorBox) return null
+        val part = spacedFilmPart(current) ?: return null
+        val siblings = items.asSequence()
+            .filter { it.chatId == current.chatId && it.topicId == current.topicId }
+            .mapNotNull { item ->
+                val candidate = spacedFilmPart(item) ?: return@mapNotNull null
+                if (!candidate.title.equals(part.title, ignoreCase = true)) {
+                    return@mapNotNull null
+                }
+                candidate.number to item
+            }.groupBy({ it.first }, { it.second })
+        fun itemAt(number: Int) = siblings[number]?.singleOrNull()
+        if ((1..part.number).any { itemAt(it) == null }) return EpisodeSteps()
+        val previous = itemAt(part.number - 1)
+        val next = itemAt(part.number + 1)
+        if (previous == null && next == null) return EpisodeSteps()
+        fun tag(number: Int) = EpisodeTag(code = L.gridPartNumber(number))
+        return EpisodeSteps(previous, next, tag(part.number), previous?.let { tag(part.number - 1) },
+            next?.let { tag(part.number + 1) })
+    }
+
     /** Pages of a chat read at most for one lookup: forty messages of each kind a page. */
     const val MAX_PAGES = 8
 
@@ -132,8 +172,10 @@ object EpisodeNeighbours {
                 if (page.endReached || page.cursors.allDone || page.cursors == cursors) break
                 cursors = page.cursors
             }
-            if (steps.previous != null || steps.next != null) return steps
-            best = steps
+            // A title search may contain Part 1 but miss Part 3. Prefer a result with a
+            // successor, while retaining an earlier result if the plain listing found nothing.
+            if (steps.next != null) return steps
+            if (steps.previous != null || best.previous == null) best = steps
         }
         return best
     }
@@ -144,6 +186,8 @@ object EpisodeNeighbours {
      */
     fun showOf(item: MediaItem): String? {
         tagOf(item)?.show?.takeIf { it.isNotBlank() }?.let { return it }
+        if (item.parsedName.part != null) return item.parsedName.title.takeIf { it.isNotBlank() }
+        spacedFilmPart(item)?.let { return it.title }
         val caption = item.caption.lineSequence().firstOrNull { it.isNotBlank() }
         return listOfNotNull(item.nameForParsing.ifBlank { null }, caption)
             .firstNotNullOfOrNull { MediaName.looseEpisode(it) }?.title?.takeIf { it.isNotBlank() }
