@@ -1,50 +1,88 @@
 package com.tmplayer.ui.browse
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.tmplayer.data.HomeCollections
 import com.tmplayer.data.Thumbnails
+import com.tmplayer.data.TopTenFilter
 import com.tmplayer.i18n.Strings
 import com.tmplayer.online.DiscoveryFeed
 import com.tmplayer.online.DiscoveryGenre
@@ -52,42 +90,609 @@ import com.tmplayer.online.DiscoveryPage
 import com.tmplayer.online.DiscoveryTitle
 import com.tmplayer.online.MetaKind
 import com.tmplayer.online.OnlineMetadata
+import com.tmplayer.ui.components.SkeletonBox
+import com.tmplayer.ui.components.TileBadge
 import com.tmplayer.ui.components.TmAlertDialog
+import com.tmplayer.ui.components.TmButton
+import com.tmplayer.ui.components.TmSecondaryButton
+import com.tmplayer.ui.components.rememberShimmer
 import com.tmplayer.ui.i18n.LocalStrings
+import com.tmplayer.ui.icons.TmIcons
+import com.tmplayer.ui.theme.Corner
+import com.tmplayer.ui.theme.Floating
+import com.tmplayer.ui.theme.FloatingTone
+import com.tmplayer.ui.theme.Motion
+import com.tmplayer.ui.theme.Scrims
 import com.tmplayer.ui.theme.Tone
+import com.tmplayer.ui.theme.floatingBorder
 import com.tmplayer.ui.theme.focusRing
+import com.tmplayer.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+/** Real TMDB movie genre IDs across Action, Adventure, Animation, Comedy, Crime, Drama, Fantasy, Horror, Mystery, Romance, Sci-Fi, Thriller. */
 private val wantedGenres = listOf(28, 12, 16, 35, 80, 18, 14, 27, 9648, 10749, 878, 53)
 
+private const val DISCOVERY_HERO_ADVANCE_MS = 6_000L
+
 internal fun LazyListScope.homeDiscovery(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
-    for (feed in DiscoveryFeed.entries.filterNot { it == DiscoveryFeed.Genre }) {
-        item(key = "tmdb-${feed.name}") {
-            DiscoveryShelf(online, feed, language, start, end)
-        }
+    item(key = "tmdb-top-ten") {
+        DiscoveryTopTenShelf(online, language, start, end)
     }
     item(key = "tmdb-genres") {
-        val s = LocalStrings.current
-        val genres by produceState<List<DiscoveryGenre>>(emptyList(), online, language) { value = online.movieGenres() }
-        var selected by remember { mutableStateOf<DiscoveryGenre?>(null) }
-        if (genres.isNotEmpty()) {
-            Text(s.discoveryGenres, Modifier.padding(start = start), style = MaterialTheme.typography.titleLarge)
-            LazyRow(
-                contentPadding = PaddingValues(start = start, end = end, top = 4.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val byId = genres.associateBy { it.id }
-                items(wantedGenres.mapNotNull(byId::get), key = { it.id }) { genre ->
-                    OutlinedButton(onClick = { selected = genre }) { Text(genre.name) }
-                }
-            }
-        }
-        selected?.let { genre ->
-            DiscoveryBrowser(online, DiscoveryFeed.Genre, language, genre.name, genre.id) { selected = null }
+        DiscoveryGenresShelf(online, language, start, end)
+    }
+    item(key = "tmdb-recommended") {
+        DiscoveryRecommendedShelf(online, language, start, end)
+    }
+    for (feed in listOf(
+        DiscoveryFeed.TrendingMovies,
+        DiscoveryFeed.TrendingShows,
+        DiscoveryFeed.PopularMovies,
+        DiscoveryFeed.PopularShows,
+        DiscoveryFeed.Upcoming,
+    )) {
+        item(key = "tmdb-${feed.name}") {
+            DiscoveryShelf(online, feed, language, start, end)
         }
     }
 }
 
 private data class PageLoad(val result: DiscoveryPage?)
+
+/**
+ * Fallback cinematic Hero Carousel backed by real TMDB Trending Movies & TV Shows
+ * when the local starred chats have not supplied hero candidates yet.
+ */
+@Composable
+internal fun DiscoveryHeroCarousel(
+    online: OnlineMetadata,
+    language: String,
+    height: Dp,
+    under: Dp,
+    start: Dp,
+    end: Dp,
+    touch: Boolean,
+    active: Boolean,
+    onFocused: (Boolean) -> Unit = {},
+    playFocus: FocusRequester? = null,
+    header: (@Composable () -> Unit)? = null,
+) {
+    val s = LocalStrings.current
+    val still = rememberReducedMotion() || Motion.reduced
+    var attempt by remember { mutableIntStateOf(0) }
+    val loaded by produceState<PageLoad?>(null, online, language, attempt) {
+        value = null
+        value = PageLoad(online.discover(DiscoveryFeed.Weekly))
+    }
+    val heroes = remember(loaded) {
+        loaded?.result?.titles.orEmpty()
+            .filter { !it.candidate.backdropUrl.isNullOrBlank() || !it.candidate.posterUrl.isNullOrBlank() }
+            .take(5)
+    }
+    var selected by remember { mutableStateOf<DiscoveryTitle?>(null) }
+
+    LaunchedEffect(heroes) {
+        if (loaded != null) HomeFirstPaint.markReady()
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(height)
+            .onFocusChanged { onFocused(it.hasFocus) },
+    ) {
+        if (loaded == null) {
+            val shimmer = rememberShimmer()
+            SkeletonBox(shimmer, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Scrims.bottomLong(160.dp)))
+            header?.let {
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth()) { it() }
+            }
+            return@Box
+        }
+        if (heroes.isEmpty()) {
+            DiscoveryStatus(loaded, Modifier.align(Alignment.CenterStart).padding(start = start, end = end)) { attempt++ }
+            header?.let {
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth()) { it() }
+            }
+            return@Box
+        }
+
+        if (touch) {
+            val pager = rememberPagerState(pageCount = { heroes.size })
+            val dragged by pager.interactionSource.collectIsDraggedAsState()
+            val scope = rememberCoroutineScope()
+            LaunchedEffect(active, dragged, still, heroes.size, pager.currentPage) {
+                if (!active || dragged || still || heroes.size < 2) return@LaunchedEffect
+                delay(DISCOVERY_HERO_ADVANCE_MS)
+                pager.animateScrollToPage((pager.currentPage + 1) % heroes.size)
+            }
+            val currentHero = heroes.getOrNull(pager.currentPage) ?: heroes.first()
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+                key = { "${heroes[it].kind}:${heroes[it].candidate.id}" },
+            ) { page ->
+                val title = heroes[page]
+                DiscoveryHeroArt(
+                    title = title,
+                    under = under,
+                    start = start,
+                    end = end,
+                    bottomReserve = 104.dp,
+                )
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = start, end = end, bottom = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DiscoveryHeroCta(
+                        label = s.discoveryOpenTmdb,
+                        primary = true,
+                        onClick = { selected = currentHero },
+                    )
+                    DiscoveryHeroInfoCircle(
+                        contentDescription = s.detailOpenDetails,
+                        onClick = { selected = currentHero },
+                    )
+                }
+                CarouselDots(
+                    count = heroes.size,
+                    current = pager.currentPage,
+                    onPick = { target -> scope.launch { pager.animateScrollToPage(target) } },
+                )
+            }
+        } else {
+            var currentPage by remember(heroes) { mutableIntStateOf(0) }
+            LaunchedEffect(active, still, heroes.size, currentPage) {
+                if (!active || still || heroes.size < 2) return@LaunchedEffect
+                delay(DISCOVERY_HERO_ADVANCE_MS)
+                currentPage = (currentPage + 1) % heroes.size
+            }
+            val currentHero = heroes.getOrNull(currentPage) ?: heroes.first()
+            Crossfade(targetState = currentHero, label = "discoveryHero") { title ->
+                DiscoveryHeroArt(
+                    title = title,
+                    under = under,
+                    start = start,
+                    end = end,
+                    bottomReserve = 96.dp,
+                )
+            }
+            header?.let {
+                Box(Modifier.align(Alignment.TopStart).fillMaxWidth()) { it() }
+            }
+            Row(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = start, bottom = 28.dp)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown || heroes.size < 2) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionRight -> {
+                                currentPage = (currentPage + 1) % heroes.size
+                                true
+                            }
+                            Key.DirectionLeft if currentPage > 0 -> {
+                                currentPage -= 1
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DiscoveryHeroCta(
+                    label = s.detailOpenDetails,
+                    primary = true,
+                    modifier = if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier,
+                    onClick = { selected = currentHero },
+                )
+                DiscoveryHeroCta(
+                    label = s.discoveryOpenTmdb,
+                    primary = false,
+                    onClick = { selected = currentHero },
+                )
+            }
+            CarouselDots(
+                count = heroes.size,
+                current = currentPage,
+                onPick = { currentPage = it },
+                focusable = false,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = end, bottom = 36.dp),
+            )
+        }
+    }
+
+    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+}
+
+@Composable
+private fun BoxScope.DiscoveryHeroArt(
+    title: DiscoveryTitle,
+    under: Dp,
+    start: Dp,
+    end: Dp,
+    bottomReserve: Dp,
+) {
+    val s = LocalStrings.current
+    val name = title.candidate.names.firstOrNull().orEmpty()
+    val backdrop = title.candidate.backdropUrl ?: title.candidate.posterUrl
+    Box(Modifier.fillMaxSize()) {
+        DiscoveryArt(backdrop, ratio = null, name = name, modifier = Modifier.fillMaxSize())
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.55f),
+                            Color.Transparent,
+                            Tone.background.copy(alpha = 0.65f),
+                            Tone.background,
+                        ),
+                    ),
+                ),
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(under + 72.dp)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent))),
+        )
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = start, end = end, bottom = bottomReserve),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(Tone.accent.copy(alpha = 0.18f))
+                    .border(1.dp, Tone.accent.copy(alpha = 0.5f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    s.discoveryHeroEyebrow,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Tone.accent,
+                )
+            }
+            Text(
+                name,
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = Tone.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                title.facts(s),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Tone.text.copy(alpha = 0.9f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (title.candidate.overview.isNotBlank()) {
+                Text(
+                    title.candidate.overview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Tone.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryHeroCta(
+    label: String,
+    primary: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val fill by animateColorAsState(
+        when {
+            focused -> Tone.focusFill
+            primary -> Tone.accent
+            else -> Tone.surfaceHigh.copy(alpha = 0.85f)
+        },
+        Motion.standard(Motion.Fast),
+        label = "heroCtaFill",
+    )
+    val ink by animateColorAsState(
+        when {
+            focused -> Tone.onFocusFill
+            primary -> Tone.onAccent
+            else -> Tone.text
+        },
+        Motion.standard(Motion.Fast),
+        label = "heroCtaInk",
+    )
+    Row(
+        modifier
+            .heightIn(min = 46.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .then(if (!primary && !focused) Modifier.border(1.dp, Tone.outline, CircleShape) else Modifier)
+            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(if (primary) TmIcons.Info else TmIcons.OpenExternal, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
+    }
+}
+
+@Composable
+private fun DiscoveryHeroInfoCircle(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(Tone.surfaceHigh.copy(alpha = 0.72f))
+            .border(1.dp, Tone.outline, CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(TmIcons.Info, contentDescription = null, tint = Tone.text, modifier = Modifier.size(22.dp))
+    }
+}
+
+@Composable
+private fun DiscoveryTopTenShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+    val s = LocalStrings.current
+    var filter by remember { mutableStateOf(TopTenFilter.All) }
+    val feed = remember(filter) { HomeCollections.topTenFeed(filter) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val loaded by produceState<PageLoad?>(null, online, feed, language, attempt) {
+        value = null
+        value = PageLoad(online.discover(feed))
+    }
+    var browsing by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<DiscoveryTitle?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = start, end = end),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    s.discoveryTopTen,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Tone.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if ((loaded?.result?.totalPages ?: 0) > 0) {
+                TextButton(onClick = { browsing = true }) { Text(s.discoveryBrowse) }
+            }
+        }
+        Row(
+            Modifier.padding(start = start, end = end),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TopTenFilterPill(s.discoveryFilterAll, filter == TopTenFilter.All) { filter = TopTenFilter.All }
+            TopTenFilterPill(s.discoveryFilterMovies, filter == TopTenFilter.Movies) { filter = TopTenFilter.Movies }
+            TopTenFilterPill(s.discoveryFilterShows, filter == TopTenFilter.Shows) { filter = TopTenFilter.Shows }
+        }
+        val titles = loaded?.result?.titles.orEmpty()
+        if (titles.isEmpty()) {
+            DiscoveryStatus(loaded, Modifier.padding(start = start, end = end)) { attempt++ }
+        } else {
+            DiscoveryPosters(titles.take(10), start, end, ranked = true) { selected = it }
+        }
+    }
+    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+    if (browsing) DiscoveryBrowser(online, feed, language, s.discoveryTopTen, ranked = true) { browsing = false }
+}
+
+@Composable
+private fun TopTenFilterPill(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val fill by animateColorAsState(
+        when {
+            active -> Tone.accent
+            focused -> Tone.surfaceHigh
+            else -> Tone.surface
+        },
+        Motion.standard(Motion.Fast),
+        label = "topTenPillFill",
+    )
+    val ink = if (active) Tone.onAccent else Tone.text
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(fill)
+            .border(1.dp, if (active) Tone.accent else Tone.outline, CircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .focusRing(focused, CircleShape)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics { selected = active }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
+            color = ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DiscoveryGenresShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+    val s = LocalStrings.current
+    val genres by produceState<List<DiscoveryGenre>>(emptyList(), online, language) { value = online.movieGenres() }
+    var selected by remember { mutableStateOf<DiscoveryGenre?>(null) }
+    val shownGenres = remember(genres) {
+        val byId = genres.associateBy { it.id }
+        wantedGenres.mapNotNull(byId::get)
+    }
+    if (shownGenres.isEmpty()) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            s.discoveryGenres,
+            Modifier.padding(start = start, end = end),
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = Tone.text,
+        )
+        LazyRow(
+            contentPadding = PaddingValues(start = start, end = end, top = 4.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            itemsIndexed(shownGenres, key = { _, genre -> genre.id }) { index, genre ->
+                GenreCollectionCard(genre = genre, accentIndex = index, onClick = { selected = genre })
+            }
+        }
+    }
+    selected?.let { genre ->
+        DiscoveryBrowser(online, DiscoveryFeed.Genre, language, genre.name, genre.id) { selected = null }
+    }
+}
+
+@Composable
+private fun GenreCollectionCard(
+    genre: DiscoveryGenre,
+    accentIndex: Int,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(Corner.Large)
+    val swatch = remember(accentIndex) {
+        val palette = listOf(
+            Color(0xFF3E63DD),
+            Color(0xFF0D9488),
+            Color(0xFFD97706),
+            Color(0xFFE11D48),
+            Color(0xFF7C3AED),
+            Color(0xFF0284C7),
+        )
+        palette[accentIndex % palette.size]
+    }
+    Box(
+        Modifier
+            .width(154.dp)
+            .height(82.dp)
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        swatch.copy(alpha = 0.24f),
+                        Tone.surfaceHigh,
+                    ),
+                ),
+            )
+            .border(1.dp, if (focused) Tone.accent else Tone.outline, shape)
+            .onFocusChanged { focused = it.isFocused }
+            .focusRing(focused, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Icon(
+                genreIconFor(genre.id),
+                contentDescription = null,
+                tint = swatch.copy(alpha = 0.95f),
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                genre.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Tone.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun genreIconFor(genreId: Int) = when (genreId) {
+    28, 12, 878 -> TmIcons.PlayCircle
+    16, 14 -> TmIcons.Star
+    35 -> TmIcons.Favorite
+    10749 -> TmIcons.Favorite
+    80, 9648, 53 -> TmIcons.Search
+    else -> TmIcons.Trailer
+}
+
+@Composable
+private fun DiscoveryRecommendedShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+    val s = LocalStrings.current
+    var attempt by remember { mutableIntStateOf(0) }
+    val loaded by produceState<PageLoad?>(null, online, language, attempt) {
+        value = null
+        val weekly = online.discover(DiscoveryFeed.Weekly)?.titles.orEmpty()
+        val movies = online.discover(DiscoveryFeed.PopularMovies)?.titles.orEmpty()
+        val shows = online.discover(DiscoveryFeed.PopularShows)?.titles.orEmpty()
+        val interleaved = ArrayList<DiscoveryTitle>(movies.size + shows.size)
+        val max = maxOf(movies.size, shows.size)
+        for (i in 0 until max) {
+            movies.getOrNull(i)?.let(interleaved::add)
+            shows.getOrNull(i)?.let(interleaved::add)
+        }
+        val curated = HomeCollections.recommendations(
+            candidates = interleaved,
+            excluding = weekly.take(10),
+            limit = 12,
+        )
+        value = if (interleaved.isEmpty()) PageLoad(null) else PageLoad(DiscoveryPage(curated, page = 1, totalPages = 1))
+    }
+    var selected by remember { mutableStateOf<DiscoveryTitle?>(null) }
+    val titles = loaded?.result?.titles.orEmpty()
+    if (loaded != null && titles.isEmpty()) return
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            s.discoveryRecommended,
+            Modifier.padding(start = start, end = end),
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = Tone.text,
+        )
+        if (titles.isEmpty()) {
+            DiscoveryStatus(loaded, Modifier.padding(start = start, end = end)) { attempt++ }
+        } else {
+            DiscoveryPosters(titles, start, end, ranked = false) { selected = it }
+        }
+    }
+    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+}
 
 @Composable
 private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language: String, start: Dp, end: Dp) {
@@ -105,7 +710,11 @@ private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = Tone.text,
+        )
         if ((loaded?.result?.totalPages ?: 0) > 0) {
             TextButton(onClick = { browsing = true }) { Text(s.discoveryBrowse) }
         }
@@ -114,8 +723,7 @@ private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language
     if (titles.isEmpty()) {
         DiscoveryStatus(loaded, Modifier.padding(start = start, end = end)) { attempt++ }
     } else {
-        DiscoveryPosters(if (feed == DiscoveryFeed.Weekly) titles.take(10) else titles.take(12),
-            start, end, ranked = feed == DiscoveryFeed.Weekly) { selected = it }
+        DiscoveryPosters(titles.take(12), start, end, ranked = false) { selected = it }
     }
     selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
     if (browsing) DiscoveryBrowser(online, feed, language, title) { browsing = false }
@@ -123,7 +731,13 @@ private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language
 
 @Composable
 private fun DiscoveryBrowser(
-    online: OnlineMetadata, feed: DiscoveryFeed, language: String, label: String, genre: Int? = null, onClose: () -> Unit,
+    online: OnlineMetadata,
+    feed: DiscoveryFeed,
+    language: String,
+    label: String,
+    genre: Int? = null,
+    ranked: Boolean = false,
+    onClose: () -> Unit,
 ) {
     val s = LocalStrings.current
     var page by remember { mutableIntStateOf(1) }
@@ -135,24 +749,55 @@ private fun DiscoveryBrowser(
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxWidth(0.9f).clip(MaterialTheme.shapes.extraLarge)
-                .background(Tone.surface).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            Modifier
+                .fillMaxWidth(0.92f)
+                .clip(Floating.DialogShape)
+                .background(FloatingTone.dialog)
+                .border(floatingBorder(), Floating.DialogShape)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(label, style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Tone.text,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 TextButton(onClick = onClose) { Text(s.commonClose) }
             }
             val titles = loaded?.result?.titles.orEmpty()
             if (titles.isEmpty()) {
                 DiscoveryStatus(loaded) { attempt++ }
             } else {
-                key(page) { DiscoveryPosters(titles, 6.dp, 6.dp, ranked = false) { selected = it } }
+                key(page) {
+                    DiscoveryPosters(titles, 4.dp, 4.dp, ranked = ranked && page == 1) { selected = it }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(enabled = page > 1, onClick = { page-- }) { Text(s.discoveryPrevious) }
-                Text(s.messages.formatter.number(page))
-                OutlinedButton(enabled = page < (loaded?.result?.totalPages ?: 0), onClick = { page++ }) { Text(s.discoveryNext) }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TmSecondaryButton(enabled = page > 1, onClick = { page-- }) {
+                    Text(s.discoveryPrevious)
+                }
+                val totalPages = loaded?.result?.totalPages?.takeIf { it > 0 }
+                Text(
+                    if (totalPages != null) {
+                        "${s.messages.formatter.number(page)} / ${s.messages.formatter.number(totalPages)}"
+                    } else {
+                        s.messages.formatter.number(page)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Tone.muted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                TmButton(enabled = page < (loaded?.result?.totalPages ?: 0), onClick = { page++ }) {
+                    Text(s.discoveryNext)
+                }
             }
         }
     }
@@ -177,29 +822,84 @@ private fun DiscoveryStatus(loaded: PageLoad?, modifier: Modifier = Modifier, on
 
 @Composable
 private fun DiscoveryPosters(
-    titles: List<DiscoveryTitle>, start: Dp, end: Dp, ranked: Boolean, onSelect: (DiscoveryTitle) -> Unit,
+    titles: List<DiscoveryTitle>,
+    start: Dp,
+    end: Dp,
+    ranked: Boolean,
+    onSelect: (DiscoveryTitle) -> Unit,
 ) {
     val formatter = LocalStrings.current.messages.formatter
+    val s = LocalStrings.current
     LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (ranked) 6.dp else 12.dp),
         contentPadding = PaddingValues(start = start, end = end, top = 6.dp, bottom = 6.dp),
     ) {
         itemsIndexed(titles, key = { _, title -> "${title.kind}:${title.candidate.id}" }) { index, title ->
             Row(verticalAlignment = Alignment.Bottom) {
                 if (ranked) {
-                    Text(formatter.number(index + 1), color = Tone.accent,
-                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 64.sp, drawStyle = Stroke(width = 2f)))
+                    val rankText = formatter.number(index + 1)
+                    Box(Modifier.width(if (index >= 9) 62.dp else 44.dp), contentAlignment = Alignment.BottomEnd) {
+                        Text(
+                            rankText,
+                            color = Tone.background,
+                            style = MaterialTheme.typography.displayLarge.copy(
+                                fontSize = 86.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-4).sp,
+                            ),
+                            maxLines = 1,
+                        )
+                        Text(
+                            rankText,
+                            color = Tone.accent,
+                            style = MaterialTheme.typography.displayLarge.copy(
+                                fontSize = 86.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = (-4).sp,
+                                drawStyle = Stroke(width = 3.5f, join = StrokeJoin.Round),
+                            ),
+                            maxLines = 1,
+                        )
+                    }
                 }
-                val name = title.candidate.names.first()
+                val name = title.candidate.names.firstOrNull().orEmpty()
                 var focused by remember { mutableStateOf(false) }
-                val shape = MaterialTheme.shapes.large
-                Card(onClick = { onSelect(title) }, shape = shape, modifier = Modifier.width(124.dp)
-                    .onFocusChanged { focused = it.isFocused }.focusRing(focused, shape)) {
-                    DiscoveryArt(title.candidate.posterUrl, ratio = 2f / 3, name = name)
-                    Column(Modifier.padding(8.dp)) {
-                        Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        Text(title.facts(LocalStrings.current), color = Tone.muted,
-                            style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val shape = RoundedCornerShape(Corner.Large)
+                Card(
+                    onClick = { onSelect(title) },
+                    shape = shape,
+                    colors = CardDefaults.cardColors(containerColor = Tone.surface, contentColor = Tone.text),
+                    modifier = Modifier
+                        .width(if (ranked) 132.dp else 128.dp)
+                        .then(if (ranked) Modifier.offset(x = (-6).dp) else Modifier)
+                        .border(1.dp, if (focused) Tone.accent else Tone.outline, shape)
+                        .onFocusChanged { focused = it.isFocused }
+                        .focusRing(focused, shape),
+                ) {
+                    Box {
+                        DiscoveryArt(title.candidate.posterUrl, ratio = 2f / 3f, name = name)
+                        title.rating?.takeIf { it > 0.0 }?.let { score ->
+                            TileBadge(
+                                "★ ${formatter.decimal(score, 1)}",
+                                Modifier.align(Alignment.TopEnd).padding(6.dp),
+                            )
+                        }
+                    }
+                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            name,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Tone.text,
+                        )
+                        Text(
+                            title.facts(s),
+                            color = Tone.muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -208,15 +908,36 @@ private fun DiscoveryPosters(
 }
 
 @Composable
-private fun DiscoveryArt(url: String?, ratio: Float, name: String) {
+private fun DiscoveryArt(
+    url: String?,
+    ratio: Float?,
+    name: String,
+    modifier: Modifier = Modifier,
+) {
     val online = OnlineMetadata.current
     val image by produceState(url?.let { Thumbnails.peekOnline(it, 480) }, url, online) {
         if (value == null && url != null && online != null) value = Thumbnails.online(url, 480) { online.image(url) }
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(Tone.background), contentAlignment = Alignment.Center) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .then(if (ratio != null) Modifier.aspectRatio(ratio) else Modifier)
+            .background(Tone.background),
+        contentAlignment = Alignment.Center,
+    ) {
         val art = image
-        if (art != null) Image(art, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-        else Text(name, Modifier.padding(10.dp), maxLines = 3, overflow = TextOverflow.Ellipsis, color = Tone.muted)
+        if (art != null) {
+            Image(art, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        } else {
+            Text(
+                name,
+                Modifier.padding(10.dp),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                color = Tone.muted,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -225,20 +946,24 @@ private fun DiscoveryDetails(title: DiscoveryTitle, onClose: () -> Unit) {
     val s = LocalStrings.current
     val uri = LocalUriHandler.current
     val kind = if (title.kind == MetaKind.Film) "movie" else "tv"
-    val name = title.candidate.names.first()
+    val name = title.candidate.names.firstOrNull().orEmpty()
     TmAlertDialog(
         onDismissRequest = onClose,
-        title = { Text(name) },
+        title = { Text(name, color = Tone.text) },
         text = {
-            Column(Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DiscoveryArt(title.candidate.backdropUrl, 16f / 9, name)
-                Text(title.facts(s))
-                if (title.candidate.overview.isNotBlank()) Text(title.candidate.overview)
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Small))) {
+                    DiscoveryArt(title.candidate.backdropUrl ?: title.candidate.posterUrl, 16f / 9f, name)
+                }
+                Text(title.facts(s), color = Tone.accent, style = MaterialTheme.typography.labelLarge)
+                if (title.candidate.overview.isNotBlank()) {
+                    Text(title.candidate.overview, color = Tone.text, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
-        dismissButton = { TextButton(onClick = onClose) { Text(s.commonClose) } },
+        dismissButton = { TmSecondaryButton(onClick = onClose) { Text(s.commonClose) } },
         confirmButton = {
-            TextButton(onClick = {
+            TmButton(onClick = {
                 runCatching { uri.openUri("https://www.themoviedb.org/$kind/${title.candidate.id}") }
             }) { Text(s.discoveryOpenTmdb) }
         },
@@ -250,8 +975,8 @@ private fun DiscoveryTitle.facts(strings: Strings): String {
     return listOfNotNull(
         if (kind == MetaKind.Film) strings.discoveryMovie else strings.discoveryTv,
         candidate.year?.let(formatter::number),
-        rating?.let { "${formatter.decimal(it, 1)}/10" },
-    ).joinToString(" ? ")
+        rating?.takeIf { it > 0.0 }?.let { "${formatter.decimal(it, 1)}/10" },
+    ).joinToString(" · ")
 }
 
 private fun DiscoveryFeed.label(s: Strings): String = when (this) {

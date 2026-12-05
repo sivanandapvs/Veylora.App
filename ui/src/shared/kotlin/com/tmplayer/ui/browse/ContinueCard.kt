@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.tmplayer.data.LessonSteps
+import com.tmplayer.data.MediaIdentity
 import com.tmplayer.data.MediaItem
 import com.tmplayer.data.ResumeRecord
 import com.tmplayer.data.SeriesShelf
@@ -58,6 +59,15 @@ fun ContinueCardArt(record: ResumeRecord, item: MediaItem, modifier: Modifier = 
             }
         }
         Box(Modifier.fillMaxSize().tileFootScrim())
+        val providerLabel = if (item.identity is MediaIdentity.TorBox || record.identity is MediaIdentity.TorBox) {
+            s.homeProviderTorbox
+        } else {
+            s.homeProviderTelegram
+        }
+        TileBadge(
+            providerLabel,
+            Modifier.align(Alignment.TopStart).padding(TileBadgeInset),
+        )
         if (record.remainingMs > 0) {
             TileBadge(
                 s.browseTimeLeft(s.formatter.duration(record.remainingMs / 1000)),

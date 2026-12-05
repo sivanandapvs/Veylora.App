@@ -690,6 +690,7 @@ private fun Root() {
     val watchedVideos by watchedStore.watched.collectAsStateWithLifecycle(initialValue = emptyMap())
     val watchedHistory by watchedStore.history.collectAsStateWithLifecycle(initialValue = emptyList())
     val watchLater by watchedStore.watchLater.items.collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloadedRecords by settings.downloadHistory.collectAsStateWithLifecycle(initialValue = emptyList())
     val lastChatId by settings.lastChatId.collectAsStateWithLifecycle(initialValue = 0L)
     val openLastChat by settings.openLastChat.collectAsStateWithLifecycle(initialValue = false)
     val minSize by settings.minSizeBytes.collectAsStateWithLifecycle(initialValue = SizeFilter.DEFAULT_MIN)
@@ -1967,8 +1968,14 @@ private fun Root() {
         val screens: @Composable (Screen) -> Unit = screens@{ current ->
         when (current) {
             is Screen.Chats -> {
+                val torBoxItems by torBoxHomeViewModel.items.collectAsStateWithLifecycle()
                 BrowseScreen(
                     torBoxSearchItems = { torBoxHomeViewModel.items.value },
+                    torBoxItems = torBoxItems,
+                    completedDownloads = downloadedRecords,
+                    onOpenTorBox = {
+                        context.startActivity(android.content.Intent(context, com.tmplayer.torbox.TorBoxActivity::class.java))
+                    },
                     // Held on its own loading state until the jump has been decided, so the
                     // launch looks like one screen loading rather than two screens fighting.
                     state = if (autoOpenDecided) chatsState else UiState.Loading(),

@@ -307,6 +307,9 @@ internal fun BrowseScreen(
     /** Where "Videos in all chats" asks: Telegram, or the promo fixture's demo results. */
     videoSearch: VideoSearchSource = VideoSearchSource.Telegram,
     torBoxSearchItems: () -> List<MediaItem> = { emptyList() },
+    torBoxItems: List<MediaItem> = emptyList(),
+    completedDownloads: List<ResumeRecord> = emptyList(),
+    onOpenTorBox: () -> Unit = {},
     /** Remembers a search worth keeping, for the recent searches. */
     onSearched: (suspend (String) -> Unit)? = null,
 ) {
@@ -656,6 +659,7 @@ internal fun BrowseScreen(
             Column(Modifier.fillMaxSize()) {
                     if (tab.isHome) {
                         val titles = remember(data.chats) { data.chats.associate { it.id to it.title } }
+                        val favoriteChats = remember(data.chats, favorites) { data.chats.filter { it.id in favorites } }
                         // A show card held on Home opens its menu (HX20), drawn below with the other menus.
                         androidx.compose.runtime.CompositionLocalProvider(LocalSeriesHold provides { show -> heldShow = show to titles[show.cover.chatId].orEmpty() }) {
                         Box(Modifier.fillMaxSize()) {
@@ -709,6 +713,15 @@ internal fun BrowseScreen(
                                 // status bar does, and scrolls away with it.
                                 // Room for the television's top bar, which stands over the carousel's picture.
                                 tvHeader = if (touch) null else { _ -> Spacer(Modifier.fillMaxWidth().height(TV_BAR_HEIGHT)) },
+                                torBoxItems = torBoxItems,
+                                completedDownloads = completedDownloads,
+                                activeDownloadCount = downloadCount,
+                                favoriteChats = favoriteChats,
+                                continueWatchingTotal = continuing,
+                                watchLaterTotal = watchLater,
+                                telegramChatCount = data.chats.size,
+                                onOpenDownloads = onOpenDownloads,
+                                onOpenTorBox = onOpenTorBox,
                             )
                         }
                         }

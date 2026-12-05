@@ -67,6 +67,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tmplayer.data.ChatSummary
+import com.tmplayer.data.CollectionKind
+import com.tmplayer.data.CollectionProvider
+import com.tmplayer.data.HomeCollections
 import com.tmplayer.data.HomeLayout
 import com.tmplayer.data.HomeRow
 import com.tmplayer.data.HomeRows
@@ -135,6 +138,7 @@ fun HomePage(state: ShellState, chats: ChatListViewModel) {
     val history by state.settings.continueWatching.collectAsState(initial = emptyList())
     val later by state.watched.watchLater.items.collectAsState(initial = emptyList())
     val watched by state.watched.watched.collectAsState(initial = emptyMap())
+    val downloads by state.settings.downloadHistory.collectAsState(initial = emptyList())
     val art by model.art.collectAsState()
     // Recently added fills the carousel, so one starred chat is enough for it, as on the phone and
     // the television; with fewer than two it is not drawn as a row as well (see HomeRowsView).
@@ -177,6 +181,9 @@ fun HomePage(state: ShellState, chats: ChatListViewModel) {
                 is HomeRow.TorBox, is HomeRow.Unified -> Unit
             }
         },
+        continueWatching = history,
+        watchLater = later,
+        downloads = downloads,
         onArtWanted = model::requestArt,
         onLaterArtWanted = model::requestArt,
         onRefresh = model::refreshInPlace,
@@ -218,10 +225,14 @@ internal fun HomeRowsView(
     layout: HomeLayout = HomeLayout(),
     /** Settings, on its Home page: from the all-off card and Recently added's "no chosen chats" line. */
     onOpenHomeSettings: () -> Unit = {},
+    continueWatching: List<ResumeRecord> = emptyList(),
+    watchLater: List<WatchLaterRecord> = emptyList(),
+    downloads: List<ResumeRecord> = emptyList(),
 ) {
     val s = LocalStrings.current
     var openSeries by remember { mutableStateOf<Series?>(null) }
     var openRow by remember { mutableStateOf<String?>(null) }
+    var openCollection by remember { mutableStateOf<CollectionKind?>(null) }
     val titles = remember(chats) { chats.associate { it.id to it.title } }
     LaunchedEffect(titles) { state.noteChatTitles(chats) }
     // Held above the show and "See all" pages, so coming back from either finds the rows where
@@ -254,6 +265,49 @@ internal fun HomeRowsView(
     RegisterRefresh(state, onRefresh)
     val recentRow = rows.firstOrNull { it is HomeRow.Recent } as HomeRow.Recent?
     val continueRow = rows.firstOrNull { it is HomeRow.Continue } as HomeRow.Continue?
+    val chatRows = remember(rows) { rows.filterIsInstance<HomeRow.Chat>() }
+    val collections = remember(recentRow, chatRows, continueWatching, watchLater, downloads, art, chats.size) {
+        HomeCollections.buildMyContent(
+            recentRow = recentRow,
+            chatRows = chatRows,
+            torBoxItems = emptyList(),
+            continueWatching = continueWatching,
+            watchLater = watchLater,
+            downloads = downloads,
+            art = art,
+            telegramChatCount = chats.size,
+        )
+    }
+    val chosenCollection = openCollection?.let { kind -> collections.firstOrNull { it.kind == kind } }
+    if (chosenCollection != null) {
+        val label = desktopCollectionTitle(chosenCollection.kind, s)
+        BackHandler(enabled = true) { openCollection = null }
+        Column(Modifier.fillMaxSize()) {
+            PageHeader(
+                label,
+                s.homeCollectionTitles(chosenCollection.entries.size),
+                leading = {
+                    BarTooltip(s.commonBack, null, below = true) {
+                        IconButton(onClick = { openCollection = null }) { Icon(TmIcons.ArrowBack, contentDescription = s.commonBack) }
+                    }
+                },
+            )
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val side = pageMargin()
+                val sizes = CardSizes.of(state.posterWidth, maxWidth - side * 2, peek = false)
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    item(key = "desktop-collection-strips") {
+                        ShelfStrips(state, side, sizes, chosenCollection.entries, { id -> titles[id].orEmpty() }) { openSeries = it }
+                    }
+                }
+            }
+        }
+        return
+    }
     // The carousel is filled from Recently added, wherever that row sits on the page, and from
     // Continue watching, whose cards need their videos asked for to have a picture.
     // The starred chats' newest videos feed it too: asked for while it waits, not only on scroll.
@@ -390,6 +444,32 @@ internal fun HomeRowsView(
                         }
                     }
                     if (stalled) item(key = "stalled", contentType = "stalled") { HomeStalledLine(side, onRefresh) }
+                    if (!layout.allOff) {
+                        item(key = "desktop-my-content", contentType = "desktop-my-content") {
+                            Column {
+                                RowHeading(s.homeMyContent, count = null, side = side, onSeeAll = null)
+                                Strip(side) {
+                                    items(collections, key = { "dm-${it.kind.name}" }) { collection ->
+                                        DesktopMyContentCard(
+                                            collection = collection,
+                                            onClick = {
+                                                when (collection.kind) {
+                                                    CollectionKind.NewlyAdded -> recentRow?.let { openRow = it.key }
+                                                    CollectionKind.Movies, CollectionKind.Series, CollectionKind.TorBoxLibrary -> {
+                                                        if (collection.entries.isNotEmpty()) openCollection = collection.kind
+                                                    }
+                                                    CollectionKind.TelegramLibrary -> state.showChats(BrowseSection.of(BrowseTab.Chats))
+                                                    CollectionKind.ContinueWatching -> state.showHistory(com.tmplayer.ui.browse.HistoryTab.Continue)
+                                                    CollectionKind.Downloads -> state.go(Destination.Downloads)
+                                                    CollectionKind.WatchLater -> state.showHistory(com.tmplayer.ui.browse.HistoryTab.WatchLater)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(shownRows, key = { it.key }, contentType = { it::class }) { row ->
                         val loaded = row.isLoaded()
                         // Every time it comes on screen: a row a refresh passed by is asked again then.
@@ -1030,3 +1110,82 @@ private fun rememberBriefWait(waiting: Boolean): Boolean {
 
 /** How long Home waits for the chat list to name its starred chats before drawing without them. */
 private const val HOME_LIST_WAIT_MS = 3_000L
+
+@Composable
+private fun DesktopMyContentCard(
+    collection: com.tmplayer.data.MyContentCollection,
+    onClick: () -> Unit,
+) {
+    val s = LocalStrings.current
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(com.tmplayer.ui.theme.Corner.Large)
+    val label = desktopCollectionTitle(collection.kind, s)
+    val provider = when (collection.provider) {
+        CollectionProvider.Telegram -> s.homeProviderTelegram
+        CollectionProvider.TorBox -> s.homeProviderTorbox
+        CollectionProvider.Unified -> s.homeProviderUnified
+        CollectionProvider.Device -> s.homeProviderDevice
+    }
+    Column(
+        Modifier
+            .width(188.dp)
+            .clip(shape)
+            .background(if (hovered || focused) Tone.surfaceHigh else Tone.surface)
+            .border(1.dp, if (focused) Tone.accent else Tone.outline, shape)
+            .hoverable(interactions)
+            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick),
+    ) {
+        Box(Modifier.fillMaxWidth().height(98.dp)) {
+            val cover = collection.cover
+            if (cover != null) {
+                OnlineArt(cover, Modifier.fillMaxSize()) {
+                    com.tmplayer.ui.components.MediaArt(cover.miniThumbnail, cover.thumbnailFileId, Modifier.fillMaxSize()) {
+                        DesktopCollectionIcon(collection.kind)
+                    }
+                }
+                Box(Modifier.fillMaxSize().background(com.tmplayer.ui.theme.Scrims.bottomLong(72.dp)))
+            } else {
+                DesktopCollectionIcon(collection.kind)
+            }
+            com.tmplayer.ui.components.TileBadge(provider, Modifier.align(Alignment.TopStart).padding(6.dp))
+            com.tmplayer.ui.components.TileBadge(s.messages.formatter.number(collection.count), Modifier.align(Alignment.BottomEnd).padding(6.dp))
+        }
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = Tone.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(s.homeCollectionTitles(collection.count), style = MaterialTheme.typography.labelSmall, color = Tone.muted, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun DesktopCollectionIcon(kind: CollectionKind) {
+    val icon = when (kind) {
+        CollectionKind.NewlyAdded -> TmIcons.Trailer
+        CollectionKind.Movies -> TmIcons.PlayCircle
+        CollectionKind.Series -> TmIcons.Episodes
+        CollectionKind.TelegramLibrary -> TmIcons.Chats
+        CollectionKind.TorBoxLibrary -> TmIcons.FolderOpen
+        CollectionKind.ContinueWatching -> TmIcons.History
+        CollectionKind.Downloads -> TmIcons.Download
+        CollectionKind.WatchLater -> TmIcons.Bookmark
+    }
+    Box(
+        Modifier.fillMaxSize().background(Tone.surfaceHigh),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = Tone.accent, modifier = Modifier.size(30.dp))
+    }
+}
+
+private fun desktopCollectionTitle(kind: CollectionKind, s: com.tmplayer.i18n.Strings): String = when (kind) {
+    CollectionKind.NewlyAdded -> s.homeMyContentNewlyAdded
+    CollectionKind.Movies -> s.homeMyContentMovies
+    CollectionKind.Series -> s.homeMyContentSeries
+    CollectionKind.TelegramLibrary -> s.homeMyContentTelegram
+    CollectionKind.TorBoxLibrary -> s.homeMyContentTorbox
+    CollectionKind.ContinueWatching -> s.homeMyContentContinue
+    CollectionKind.Downloads -> s.homeMyContentDownloads
+    CollectionKind.WatchLater -> s.homeMyContentWatchLater
+}

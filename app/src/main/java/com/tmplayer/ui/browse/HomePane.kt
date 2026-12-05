@@ -79,6 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.tmplayer.data.ChatSummary
+import com.tmplayer.data.CollectionKind
+import com.tmplayer.data.HomeCollections
 import com.tmplayer.data.HomeRow
 import com.tmplayer.data.HomeRows
 import com.tmplayer.data.MediaItem
@@ -189,6 +192,15 @@ internal fun HomePane(
      * ([com.tmplayer.ui.browse.HomeViewModel.seeAll]); null keeps each row to what Home holds.
      */
     feedOf: (HomeRow) -> com.tmplayer.ui.browse.RowFeed? = { null },
+    torBoxItems: List<MediaItem> = emptyList(),
+    completedDownloads: List<ResumeRecord> = emptyList(),
+    activeDownloadCount: Int = 0,
+    favoriteChats: List<ChatSummary> = emptyList(),
+    continueWatchingTotal: List<ResumeRecord> = emptyList(),
+    watchLaterTotal: List<WatchLaterRecord> = emptyList(),
+    telegramChatCount: Int = 0,
+    onOpenDownloads: () -> Unit = {},
+    onOpenTorBox: () -> Unit = {},
 ) {
     val s = LocalStrings.current
     val touch = isTouch()
@@ -252,9 +264,35 @@ internal fun HomePane(
     // below it moves when it fills, and given up (the rows moving up) once its fill finds no
     // complete page, a moment after the row is in at most ([HomeFeatured.FILL_WAIT_MS]).
     val recent = rows.firstNotNullOfOrNull { it as? HomeRow.Recent }
+    val chatRows = remember(rows) { rows.filterIsInstance<HomeRow.Chat>() }
     // Off in Settings, nothing is picked or turned over for it either.
     val featured = rememberFeatured(recent.takeIf { carouselOn })
-    val carousel = carouselOn && recent != null && featured?.isEmpty() != true
+    val localCarousel = carouselOn && recent != null && featured?.isEmpty() != true
+    val discoveryCarousel = carouselOn && !localCarousel && discovery != null
+    val carousel = localCarousel || discoveryCarousel
+    val collections = remember(
+        recent,
+        chatRows,
+        torBoxItems,
+        continueWatchingTotal,
+        watchLaterTotal,
+        completedDownloads,
+        art,
+        telegramChatCount,
+        activeDownloadCount,
+    ) {
+        HomeCollections.buildMyContent(
+            recentRow = recent,
+            chatRows = chatRows,
+            torBoxItems = torBoxItems,
+            continueWatching = continueWatchingTotal,
+            watchLater = watchLaterTotal,
+            downloads = completedDownloads,
+            art = art,
+            telegramChatCount = telegramChatCount,
+            activeDownloads = activeDownloadCount,
+        )
+    }
     // With no carousel the rows are the whole first screen; with one, its first picture tells
     // HomeFirstPaint (through the carousel), so the loader lifts over a finished Home.
     // Not at once: the starred chats' row can arrive a moment after the rest, bringing the carousel
@@ -275,6 +313,8 @@ internal fun HomePane(
     // Recently added's See all page, by the row's key, so a turn of the phone keeps it open.
     var seeAllKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val seeAllRow = seeAllKey?.let { key -> rows.firstOrNull { it.key == key } as? HomeRow.Recent }
+    var openedCollection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<CollectionKind?>(null) }
+    val activeCollection = openedCollection?.let { kind -> collections.firstOrNull { it.kind == kind } }
     // The row whose tiles the remote goes back to once its page closes.
     var returnTo by remember { mutableStateOf<String?>(null) }
     val listState = com.tmplayer.ui.components.rememberAheadListState(column = true)
@@ -409,7 +449,7 @@ internal fun HomePane(
         val underPx = with(density) { under.roundToPx() }
         // While the carousel's picture is under the status bar the bar's icons go light over it;
         // once it has scrolled away the rows pass under a strip of the page's own ground.
-        val pictureShown = carousel && !featured.isNullOrEmpty()
+        val pictureShown = (localCarousel && !featured.isNullOrEmpty()) || discoveryCarousel
         val overArt by remember(pictureShown, carouselPx, underPx) {
             derivedStateOf {
                 pictureShown && listState.firstVisibleItemIndex == 0 &&
@@ -460,8 +500,8 @@ internal fun HomePane(
             com.tmplayer.ui.components.LocalTileShared provides tileShared,
             androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides if (!touch) calm else platformSpec,
         ) {
-          // While a See all page stands over Home, the remote cannot move into the rows under it.
-          val pageOpen by androidx.compose.runtime.rememberUpdatedState(seeAllRow != null)
+          // While a See all or My Content overlay stands over Home, the remote cannot move into the rows under it.
+          val pageOpen by androidx.compose.runtime.rememberUpdatedState(seeAllRow != null || activeCollection != null)
           // The last key pressed anywhere on Home, which stops the TV carousel turning once nobody is there.
           val homeIdle = remember { HomeIdle() }
           Column(
@@ -547,7 +587,7 @@ internal fun HomePane(
                 verticalArrangement = Arrangement.spacedBy(if (touch) ROW_GAP_TOUCH else ROW_GAP_TV),
             ) {
                 if (carousel) {
-                    if (!touch) item(key = FEATURED_KEY, contentType = FEATURED_KEY) {
+                    if (localCarousel && !touch) item(key = FEATURED_KEY, contentType = FEATURED_KEY) {
                         TvFeaturedCarousel(
                             picks = featured,
                             height = carouselHeight,
@@ -578,7 +618,7 @@ internal fun HomePane(
                                 }
                             },
                         )
-                    } else item(key = FEATURED_KEY, contentType = FEATURED_KEY) {
+                    } else if (localCarousel) item(key = FEATURED_KEY, contentType = FEATURED_KEY) {
                       Box {
                         FeaturedCarousel(
                             picks = featured,
@@ -602,6 +642,36 @@ internal fun HomePane(
                         val sideways = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
                         PhoneHomeCorner(sideways, start, end, under)
                       }
+                    } else if (discovery != null) item(key = FEATURED_KEY, contentType = FEATURED_KEY) {
+                        Box {
+                            DiscoveryHeroCarousel(
+                                online = discovery,
+                                language = s.messages.tag,
+                                height = carouselHeight,
+                                under = under,
+                                start = start,
+                                end = end,
+                                touch = touch,
+                                active = active,
+                                onFocused = { hasFocus ->
+                                    if (!touch && hasFocus) {
+                                        if (focusedSpot[0] != FEATURED_KEY && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                                            scope.launch { listState.scrollToItem(0) }
+                                        }
+                                        focusedSpot[0] = FEATURED_KEY
+                                        HomeFocusMemory.spot = FEATURED_KEY
+                                    } else if (focusedSpot[0] == FEATURED_KEY && !hasFocus) {
+                                        focusedSpot[0] = null
+                                    }
+                                },
+                                playFocus = tvPlayFocus,
+                                header = if (touch) null else tvHeader?.let { heading -> { heading(true) } },
+                            )
+                            if (touch) {
+                                val sideways = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+                                PhoneHomeCorner(sideways, start, end, under)
+                            }
+                        }
                     }
                 } else if (touch) {
                     // No carousel: the name heads the rows instead.
@@ -768,6 +838,38 @@ internal fun HomePane(
                         }
                     }
                 }
+                if (!allOff) {
+                    item(key = "my-content", contentType = "my-content") {
+                        MyContentSection(
+                            collections = collections,
+                            start = start,
+                            end = end,
+                            firstFocus = first.takeIf { listed.isEmpty() },
+                            onSelect = { collection ->
+                                when (collection.kind) {
+                                    CollectionKind.NewlyAdded -> recent?.let { seeAllKey = it.key }
+                                    CollectionKind.Movies, CollectionKind.Series -> openedCollection = collection.kind
+                                    CollectionKind.TelegramLibrary -> onOpenSection(BrowseSection.of(BrowseTab.Chats))
+                                    CollectionKind.TorBoxLibrary -> if (collection.entries.isNotEmpty()) openedCollection = collection.kind else onOpenTorBox()
+                                    CollectionKind.ContinueWatching -> onSeeContinue()
+                                    CollectionKind.Downloads -> onOpenDownloads()
+                                    CollectionKind.WatchLater -> onSeeWatchLater()
+                                }
+                            },
+                        )
+                    }
+                }
+                if (favoriteChats.isNotEmpty() && rowsReady && !allOff) {
+                    item(key = "your-favorites", contentType = "your-favorites") {
+                        YourFavoritesSection(
+                            chats = favoriteChats,
+                            start = start,
+                            end = end,
+                            onOpenChat = onOpenChat,
+                            onSeeAllFavorites = { onOpenSection(BrowseSection.of(BrowseTab.Favorites)) },
+                        )
+                    }
+                }
                 discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end) }
                 // Where the starred chats' rows would be, a card saying how to get them; otherwise a
                 // Home of Continue watching alone gives no clue that it could hold more. Never
@@ -890,6 +992,23 @@ internal fun HomePane(
                 returnTo = row.key
                 seeAllKey = null
             },
+        )
+    }
+    activeCollection?.let { collection ->
+        CollectionEntriesOverlay(
+            title = labelForCollection(collection.kind, LocalStrings.current),
+            entries = collection.entries,
+            watch = watch,
+            start = start,
+            end = end,
+            bottom = bottom,
+            chatTitle = chatTitle,
+            onPlay = onPlay,
+            onHold = onHoldMedia,
+            onOpenSeries = { opened.open(it) },
+            onClose = { openedCollection = null },
+            actionLabel = if (collection.kind == CollectionKind.TorBoxLibrary) LocalStrings.current.torboxOpen else null,
+            onAction = if (collection.kind == CollectionKind.TorBoxLibrary) onOpenTorBox else null,
         )
     }
     opened.series?.let { series ->
