@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.tmplayer.player.LowStorageWindow
 import com.tmplayer.player.SpeedMemory
 import com.tmplayer.player.SubtitleStyle
 import com.tmplayer.player.SyncDelays
@@ -65,6 +66,7 @@ private val RESUME_REWIND = longPreferencesKey("rewind_on_resume_ms")
 private val WIFI_ONLY = booleanPreferencesKey("wifi_only_downloads")
 private val SAVE_MOBILE_DATA = booleanPreferencesKey("save_mobile_data")
 private val REMOVE_AFTER_WATCHING = booleanPreferencesKey("remove_after_watching")
+private val LOW_STORAGE_BYTE_LIMIT = longPreferencesKey("low_storage_byte_limit")
 private val LOW_STORAGE_MODE = booleanPreferencesKey("low_storage_mode")
 // Android's chosen place for downloads (HX26): an absolute path to a volume's app-specific
 // folder, or blank for the default, internal storage. Left out of backups; see
@@ -723,6 +725,14 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
 
     /** Read once at the start of playback, where a flow that has not emitted yet would lie. */
     suspend fun lowStorageModeNow(): Boolean = prefs.data.first()[LOW_STORAGE_MODE] ?: false
+
+    val lowStorageByteLimit: Flow<Long> = read { LowStorageWindow.byteLimit(it[LOW_STORAGE_BYTE_LIMIT]) }
+
+    suspend fun lowStorageByteLimitNow(): Long = lowStorageByteLimit.first()
+
+    suspend fun setLowStorageByteLimit(value: Long) {
+        prefs.edit { it[LOW_STORAGE_BYTE_LIMIT] = LowStorageWindow.byteLimit(value) }
+    }
 
     /**
      * Where Android moves a finished download to, blank for the default (the app's own internal

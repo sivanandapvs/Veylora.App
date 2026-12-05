@@ -4928,7 +4928,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         if (runCatching { settings.isKeptDownload(chatId, messageId) }.getOrDefault(true)) return false
         if (OfflineDownloads.isDownloading(fileId)) return false
         val free = runCatching { DiskSpace.read(applicationContext).freeBytes }.getOrDefault(0L)
-        val window = LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES)
+        val window = LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES, settings.lowStorageByteLimitNow())
         lowStorageHold = LowStorageStreams.allow(fileId, window)
         lowStorageFileId = fileId
         return true
@@ -5292,7 +5292,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         )
         val window = if (lowStorage) {
             val free = runCatching { DiskSpace.read(applicationContext).freeBytes }.getOrDefault(0L)
-            LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES)
+            LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES, settings.lowStorageByteLimitNow())
         } else {
             0L
         }

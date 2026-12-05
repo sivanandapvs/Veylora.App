@@ -113,6 +113,7 @@ object CacheShelf {
         freeBytes: Long,
         lowStorage: Boolean = false,
         streaming: Boolean = false,
+        streamByteLimit: Long = LowStorageWindow.WINDOW_BYTES,
     ): Plan {
         if (alreadyCached) return Plan.Proceed
 
@@ -137,7 +138,7 @@ object CacheShelf {
         // In Low storage mode a stream holds a window of the video, sized to the room there is.
         val windowNeeded = LowStorageWindow.roomNeeded(
             remainingBytes = remaining,
-            windowBytes = LowStorageWindow.windowBytes(available, HEADROOM_BYTES),
+            windowBytes = LowStorageWindow.windowBytes(available, HEADROOM_BYTES, streamByteLimit),
         ) + HEADROOM_BYTES
         val needed = if (lowStorage) windowNeeded else remaining + HEADROOM_BYTES
         if (available < needed) {

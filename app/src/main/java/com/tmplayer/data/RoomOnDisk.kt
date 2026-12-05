@@ -45,8 +45,10 @@ object RoomOnDisk {
             val fileIds = (plan as? CacheShelf.Plan.Evict)?.fileIds ?: return
             val settings = SettingsStore(context)
             for (fileId in fileIds.toSet()) {
-                runCatching { Td.deleteFile(fileId) }
                 val record = owners[fileId] ?: continue
+                if (runCatching { settings.isKeptDownload(record.chatId, record.messageId) }.getOrDefault(true)) continue
+                if (WatchCache.isPlaying(fileId) || OfflineDownloads.isDownloading(fileId)) continue
+                runCatching { Td.deleteFile(fileId) }
                 val left = runCatching { Td.localDownloadedBytes(fileId) }.getOrDefault(0L)
                 if (left <= 0) runCatching { settings.forgetCachedVideo(record.chatId, record.messageId) }
             }
@@ -89,7 +91,9 @@ object RoomOnDisk {
             }
             .awaitAll()
             .filterNotNull()
-        val held = owned.map { it.first }
+        val held = owned.map { it.first }.filterNot {
+            WatchCache.isPlaying(it.fileId) || OfflineDownloads.isDownloading(it.fileId)
+        }
 
         // A video the viewer downloaded on purpose is kept whole whatever the mode, so it needs
         // room for all of it; anything else is a stream, which Low storage mode lets start on room
@@ -105,6 +109,7 @@ object RoomOnDisk {
             freeBytes = free,
             lowStorage = lowStorage,
             streaming = !kept,
+            streamByteLimit = settings.lowStorageByteLimitNow(),
         )
         // The viewer's own downloads only ever feed the figure a refusal quotes, so they are
         // measured only when the answer is a refusal. Measuring them walks every download and can

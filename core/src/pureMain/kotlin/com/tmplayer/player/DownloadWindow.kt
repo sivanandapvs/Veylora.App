@@ -91,6 +91,10 @@ object DownloadWindow {
  */
 object LowStorageWindow {
 
+    val BYTE_LIMITS = listOf(64L * 1024 * 1024, 128L * 1024 * 1024, 200L * 1024 * 1024)
+
+    fun byteLimit(stored: Long?): Long = stored?.takeIf { it in BYTE_LIMITS } ?: WINDOW_BYTES
+
     /** How much of a video is asked for at a time, and so roughly the most it holds on disk. */
     const val WINDOW_BYTES = 200L * 1024 * 1024
 
@@ -133,8 +137,8 @@ object LowStorageWindow {
      * The window for a device with [freeBytes] free: [WINDOW_BYTES], less on a nearly full disk,
      * leaving [headroomBytes] (the room check's headroom) and the back buffer alone.
      */
-    fun windowBytes(freeBytes: Long, headroomBytes: Long): Long =
-        (freeBytes - headroomBytes - BACK_BYTES).coerceIn(MIN_WINDOW_BYTES, WINDOW_BYTES)
+    fun windowBytes(freeBytes: Long, headroomBytes: Long, byteLimit: Long = WINDOW_BYTES): Long =
+        (freeBytes - headroomBytes - BACK_BYTES).coerceIn(MIN_WINDOW_BYTES, byteLimit(byteLimit))
 
     /**
      * The room a stream of [remainingBytes] needs in this mode: the window and its back buffer,

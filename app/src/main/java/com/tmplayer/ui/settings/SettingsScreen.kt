@@ -308,6 +308,8 @@ fun SettingsScreen(
     val cached by settings.cachedVideos.collectAsStateWithLifecycle(initialValue = emptyList())
     val downloadFirst by settings.downloadBeforePlaying.collectAsStateWithLifecycle(initialValue = false)
     val lowStorage by settings.lowStorageMode.collectAsStateWithLifecycle(initialValue = false)
+    val streamLimits = com.tmplayer.player.LowStorageWindow.BYTE_LIMITS
+    val streamLimit by settings.lowStorageByteLimit.collectAsStateWithLifecycle(initialValue = streamLimits.last())
     val removeAfterWatching by settings.removeAfterWatching.collectAsStateWithLifecycle(initialValue = false)
     val autoplayNext by settings.autoplayNext.collectAsStateWithLifecycle(initialValue = true)
     val resumeRewindMs by settings.resumeRewindMs.collectAsStateWithLifecycle(initialValue = ResumeRewind.DEFAULT_MS)
@@ -1513,6 +1515,24 @@ fun SettingsScreen(
                         checked = lowStorage,
                         onToggle = { scope.launch { settings.setLowStorageMode(!lowStorage) } },
                     )
+                }
+                if (lowStorage) {
+                    item(key = "low-storage-byte-limit") {
+                        val index = streamLimits.indexOf(streamLimit)
+                        StepperRow(
+                            title = s.settingsLowStorageByteLimit,
+                            subtitle = s.settingsLowStorageByteLimitDetail,
+                            value = s.messages.formatter.bytes(streamLimit),
+                            icon = TmIcons.Archive,
+                            canDecrease = index > 0,
+                            canIncrease = index < streamLimits.lastIndex,
+                            onStep = { direction ->
+                                streamLimits.getOrNull(index + direction)?.let { limit ->
+                                    scope.launch { settings.setLowStorageByteLimit(limit) }
+                                }
+                            },
+                        )
+                    }
                 }
                 // Its notification, beside the mode it is about rather than on the Notifications
                 // page (2026-11-01). A phone's only, as that page is: a TV posts none (CP76).

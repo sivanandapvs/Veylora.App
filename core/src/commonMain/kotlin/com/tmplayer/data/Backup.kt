@@ -164,6 +164,7 @@ object Backups {
         "language" to Kind.TEXT,
         "lighter_pictures" to Kind.BOOL,
         "low_storage_mode" to Kind.BOOL,
+        "low_storage_byte_limit" to Kind.LONG,
         "max_size_bytes" to Kind.LONG,
         "min_size_bytes" to Kind.LONG,
         "new_video_alerts" to Kind.BOOL,

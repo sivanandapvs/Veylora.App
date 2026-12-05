@@ -361,6 +361,9 @@ class DownloadWindowTest {
     fun `the window shrinks on a nearly full disk but never below the minimum`() {
         val headroom = 400 * mb
         assertEquals(w, LowStorageWindow.windowBytes(5_000 * mb, headroom))
+        assertEquals(64 * mb, LowStorageWindow.windowBytes(5_000 * mb, headroom, 64 * mb))
+        assertEquals(98 * mb, LowStorageWindow.windowBytes(500 * mb, headroom, 128 * mb))
+        assertEquals(w, LowStorageWindow.windowBytes(5_000 * mb, headroom, 0L))
         assertEquals(98 * mb, LowStorageWindow.windowBytes(500 * mb, headroom))
         assertEquals(LowStorageWindow.MIN_WINDOW_BYTES, LowStorageWindow.windowBytes(100 * mb, headroom))
     }

@@ -2473,6 +2473,8 @@
     "low_storage_detail": "Stream a video while keeping only a small part of it on the device",
     "low_storage_off": "Off: videos you play stay whole in Recently played, so going back is instant",
     "low_storage_on": "On: keeps only a small window of the video. Seeking back downloads it again, with a short pause now and then",
+    "low_storage_byte_limit": "Streaming cache window",
+    "low_storage_byte_limit_detail": "Target per Telegram file. Index data can use extra space.",
     "new_videos": "New videos in starred chats",
     "new_videos_detail": "A notification when a starred chat posts videos, checked every few hours while the device is online and the battery is not low",
     "new_videos_detail_desktop": "A notification when a starred chat posts videos, checked about every 45 minutes while Veylora is open, minimised too",
