@@ -50,10 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.runtime.CompositionLocalProvider
 import com.tmplayer.data.DeviceForm
-import com.tmplayer.ui.theme.LocalDarkTheme
-import com.tmplayer.ui.theme.LocalPureBlack
 import com.tmplayer.ui.theme.Motion
-import com.tmplayer.ui.theme.TmSchemes
 import com.tmplayer.ui.theme.Tone
 import kotlinx.coroutines.delay
 import kotlin.math.tan
@@ -163,7 +160,7 @@ fun BrandLoaderHandOff(
 
 /** The loader's ground: the window's own colour for this theme, whatever the wallpaper says. */
 @Composable
-private fun loaderGround(): Color = TmSchemes.of(LocalDarkTheme.current, LocalPureBlack.current).background
+private fun loaderGround(): Color = androidx.compose.material3.MaterialTheme.colorScheme.background
 
 /** The loader's figures for each kind of device: the spinner a little larger on a television, seen from across the room. */
 private class LoaderSizes(

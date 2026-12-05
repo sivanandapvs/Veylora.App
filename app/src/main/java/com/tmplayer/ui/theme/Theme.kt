@@ -222,9 +222,12 @@ fun TMPlayerTheme(content: @Composable () -> Unit) {
     val highContrast by settings.highContrast.collectAsState(initial = false)
     val family = typeface.family()
     // A picked accent washes in over a moment rather than snapping (animateAccentRoles).
+    val night = choice == ThemeChoice.Night
+    val useWallpaper = touch && dynamic && !night && choice != ThemeChoice.LiquidAmoled &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val scheme = animateAccentRoles(
-        (if (touch) phoneScheme(dark, dynamic && choice != ThemeChoice.LiquidAmoled, black, accent) else TmSchemes.of(dark, black, accent))
-            .let { if (touch && dynamic && choice != ThemeChoice.LiquidAmoled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it else it.withCustomAccent(accent, customAccent, dark) }
+        (if (useWallpaper) phoneScheme(dark, true, black, accent) else TmSchemes.of(dark, black, accent, night))
+            .let { if (useWallpaper) it else it.withCustomAccent(accent, customAccent, dark) }
             .highContrast(highContrast),
     )
 

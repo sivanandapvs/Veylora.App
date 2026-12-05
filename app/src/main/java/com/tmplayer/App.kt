@@ -81,6 +81,15 @@ class App : Application() {
                 runCatching { Translator.messages.formatter.warmUp() }
             }
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            backgroundScope.launch {
+                SettingsStore(this@App).themeChoice.collect { choice ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        com.tmplayer.data.AppNightMode.apply(this@App, choice)
+                    }
+                }
+            }
+        }
         // The system's first load of a locale's data (numbers, dates) is heavy, and on a 1 GB
         // television a frame that did it on the main thread was caught waiting on a garbage
         // collection long enough for an ANR (Sentry 156073936, HX2). The device's own locale (what

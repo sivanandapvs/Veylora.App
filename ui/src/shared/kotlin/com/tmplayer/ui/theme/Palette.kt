@@ -243,6 +243,24 @@ object TmSchemes {
         scrim = Color(0xFF000000),
     )
 
+    val Night: ColorScheme = Dark.copy(
+        background = Color(0xFF080809),
+        onBackground = Color(0xFFDAD8DE),
+        surface = Color(0xFF080809),
+        onSurface = Color(0xFFDAD8DE),
+        onSurfaceVariant = Color(0xFFAAA6B0),
+        surfaceVariant = Color(0xFF303034),
+        surfaceContainerLowest = Color(0xFF080809),
+        surfaceContainerLow = Color(0xFF131315),
+        surfaceContainer = Color(0xFF18181B),
+        surfaceContainerHigh = Color(0xFF202023),
+        surfaceContainerHighest = Color(0xFF28282D),
+        surfaceBright = Color(0xFF2C2C32),
+        surfaceDim = Color(0xFF0D0D0F),
+        outline = Color(0xFF81808A),
+        outlineVariant = Color(0xFF36363A),
+    )
+
     /** The same scheme in daylight. */
     val Light: ColorScheme = lightColorScheme(
         primary = Color(0xFF00677F),
@@ -289,8 +307,9 @@ object TmSchemes {
     val Black: ColorScheme = Dark.pureBlack()
 
     /** The scheme for this mode in [accent]: the theme's ground and text, the accent's roles. */
-    fun of(dark: Boolean, black: Boolean = false, accent: Accent = Accent.Default): ColorScheme {
+    fun of(dark: Boolean, black: Boolean = false, accent: Accent = Accent.Default, night: Boolean = false): ColorScheme {
         val base = when {
+            dark && night -> Night
             dark && black -> Black
             dark -> Dark
             else -> Light
@@ -561,8 +580,9 @@ fun TmMaterialTheme(
     /** Second lines and edges brought forward ([highContrast]). */
     highContrast: Boolean = false,
     typeface: com.tmplayer.data.AppTypeface = com.tmplayer.data.AppTypeface.Default,
+    night: Boolean = false,
     scheme: ColorScheme = animateAccentRoles(
-        TmSchemes.of(dark, black, accent).withCustomAccent(accent, customAccent, dark).highContrast(highContrast),
+        TmSchemes.of(dark, black, accent, night).withCustomAccent(accent, customAccent, dark).highContrast(highContrast),
     ),
     content: @Composable () -> Unit,
 ) {

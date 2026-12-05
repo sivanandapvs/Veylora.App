@@ -28,7 +28,7 @@ class PureBlackTest {
 
     @Test
     fun `the theme offers Liquid separately, and the switch is off by default`() = runBlocking {
-        assertEquals(listOf("System", "Light", "Dark", "LiquidAmoled"), ThemeChoice.entries.map { it.name })
+        assertEquals(listOf("System", "Light", "Dark", "Night", "LiquidAmoled"), ThemeChoice.entries.map { it.name })
         assertEquals(ThemeChoice.System, settings.themeChoice.first())
         assertFalse(settings.pureBlack.first())
     }
@@ -86,6 +86,9 @@ class PureBlackTest {
         assertFalse(pureBlackGround(ThemeChoice.System, pureBlack = true, systemDark = false))
         assertFalse(pureBlackGround(ThemeChoice.Light, pureBlack = true, systemDark = true))
         assertFalse(pureBlackGround(ThemeChoice.Dark, pureBlack = false, systemDark = true))
+        assertEquals(ThemeChoice.Night, ThemeChoice.from("Night"))
+        assertTrue(ThemeChoice.Night.isDark(systemDark = false))
+        assertFalse(pureBlackGround(ThemeChoice.Night, pureBlack = true, systemDark = true))
         assertTrue(pureBlackGround(ThemeChoice.LiquidAmoled, pureBlack = false, systemDark = false))
     }
 
