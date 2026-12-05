@@ -1,6 +1,8 @@
 package com.tmplayer.ui.theme
 
 import android.os.Build
+import android.graphics.drawable.ColorDrawable
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme as M3MaterialTheme
@@ -8,11 +10,14 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import com.tmplayer.ui.i18n.ProvideStrings
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -277,4 +282,27 @@ private fun Typography.withTvFamily(family: androidx.compose.ui.text.font.FontFa
         bodyLarge = bodyLarge.f(), bodyMedium = bodyMedium.f(), bodySmall = bodySmall.f(),
         labelLarge = labelLarge.f(), labelMedium = labelMedium.f(), labelSmall = labelSmall.f(),
     )
+}
+
+/**
+ * Keeps Android status/navigation bar icons and the window ground in sync with [TMPlayerTheme]
+ * (Light, Dark, Night, Pure Black, Liquid AMOLED) so window transitions never flash white.
+ */
+@Composable
+fun SyncSystemBars() {
+    val dark = LocalDarkTheme.current
+    val ground = Tone.background
+    val activity = LocalActivity.current
+    LaunchedEffect(dark, ground, activity) {
+        val window = activity?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+        if (FormFactor.isTv(activity)) {
+            window.setBackgroundDrawable(null)
+        } else {
+            window.setBackgroundDrawable(ColorDrawable(ground.toArgb()))
+        }
+    }
 }

@@ -263,6 +263,15 @@ internal fun TvTopBar(
                 add(MenuAction(s.browseTabHistory, TmIcons.History, detail = nav.watchingCount.takeIf { it > 0 }?.toString(), onSelect = go { nav.onHistory(HistoryTab.Continue) }))
                 add(MenuAction(s.profileWatched, TmIcons.Check, detail = nav.watchedCount.takeIf { it > 0 }?.toString(), onSelect = go { nav.onHistory(HistoryTab.Watched) }))
                 add(MenuAction(s.browseTabWatchLater, TmIcons.Clock, onSelect = go { nav.onHistory(HistoryTab.WatchLater) }))
+                nav.onTorBox?.let { openTorBox ->
+                    add(MenuAction(s.homeProviderTorbox, TmIcons.FolderOpen, detail = if (nav.torBoxConnected) s.navOpen else null, onSelect = go(openTorBox)))
+                }
+                nav.onSync?.let { openSync ->
+                    add(MenuAction(s.navSyncBackup, TmIcons.Refresh, onSelect = go(openSync)))
+                }
+                nav.onAppearance?.let { openAppearance ->
+                    add(MenuAction(s.settingsTheme, TmIcons.Theme, onSelect = go(openAppearance)))
+                }
                 // Settings, with the account at its top and Sign out at its foot, as on the phone.
                 add(MenuAction(s.navSettings, TmIcons.Settings, onSelect = go(nav.onSettings)))
                 // Home and the chat list fetch again from here: Home also refreshes itself when

@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.unit.Dp
@@ -167,6 +168,10 @@ internal class TouchNav(
     val onDownloads: () -> Unit,
     val onHistory: (HistoryTab) -> Unit,
     val onUpdate: () -> Unit,
+    val torBoxConnected: Boolean = false,
+    val onTorBox: (() -> Unit)? = null,
+    val onSync: (() -> Unit)? = null,
+    val onAppearance: (() -> Unit)? = null,
 )
 
 /**
@@ -412,6 +417,8 @@ internal fun TouchNavHost(
                     reduced = reduced,
                     rail = rail,
                     railRoom = railRoom,
+                    account = nav.account,
+                    torBoxConnected = nav.torBoxConnected,
                     favoriteCount = nav.favoriteCount,
                     downloadCount = nav.downloadCount,
                     watchingCount = nav.watchingCount,
@@ -423,6 +430,9 @@ internal fun TouchNavHost(
                     onDownloads = { profileOpen = false; nav.onDownloads() },
                     onHistory = { profileOpen = false; nav.onHistory(HistoryTab.Continue) },
                     onWatchLater = { profileOpen = false; nav.onHistory(HistoryTab.WatchLater) },
+                    onTorBox = nav.onTorBox?.let { go -> { profileOpen = false; go() } },
+                    onSync = nav.onSync?.let { go -> { profileOpen = false; go() } },
+                    onAppearance = nav.onAppearance?.let { go -> { profileOpen = false; go() } },
                     onSettings = { profileOpen = false; nav.onSettings() },
                     onUpdate = { profileOpen = false; nav.onUpdate() },
                 )
@@ -898,6 +908,8 @@ private fun ProfilePopover(
     /** Beside a rail the card grows out of the bottom start corner, next to the picture. */
     rail: Boolean,
     railRoom: Dp,
+    account: Account?,
+    torBoxConnected: Boolean,
     favoriteCount: Int,
     downloadCount: Int,
     watchingCount: Int,
@@ -909,6 +921,9 @@ private fun ProfilePopover(
     onDownloads: () -> Unit,
     onHistory: () -> Unit,
     onWatchLater: () -> Unit,
+    onTorBox: (() -> Unit)?,
+    onSync: (() -> Unit)?,
+    onAppearance: (() -> Unit)?,
     onSettings: () -> Unit,
     onUpdate: () -> Unit,
 ) {
@@ -972,6 +987,38 @@ private fun ProfilePopover(
                     // The rows' own 6 dp at the sides, so the last row's fill keeps it below too.
                     .padding(vertical = 6.dp),
             ) {
+                if (account != null) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProfilePicture(account, 36.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                account.name.ifBlank { s.navYou },
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Tone.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = listOfNotNull(
+                                s.homeProviderTelegram,
+                                if (torBoxConnected) s.homeProviderTorbox else null,
+                            ).joinToString(" · ")
+                            Text(
+                                meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Tone.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+                }
                 com.tmplayer.ui.components.ViewingSummary(
                     watching = watchingCount,
                     watched = watchedCount,
@@ -986,6 +1033,15 @@ private fun ProfilePopover(
                     add { m -> PopoverRow(TmIcons.Download, s.navDownloads, downloadCount.takeIf { it > 0 }?.toString(), modifier = m, onClick = onDownloads) }
                     add { m -> PopoverRow(TmIcons.History, s.browseTabHistory, null, modifier = m, onClick = onHistory) }
                     add { m -> PopoverRow(TmIcons.Clock, s.browseTabWatchLater, null, modifier = m, onClick = onWatchLater) }
+                    if (onTorBox != null) {
+                        add { m -> PopoverRow(TmIcons.FolderOpen, s.homeProviderTorbox, if (torBoxConnected) s.navOpen else null, modifier = m, onClick = onTorBox) }
+                    }
+                    if (onSync != null) {
+                        add { m -> PopoverRow(TmIcons.Refresh, s.navSyncBackup, null, modifier = m, onClick = onSync) }
+                    }
+                    if (onAppearance != null) {
+                        add { m -> PopoverRow(TmIcons.Theme, s.settingsTheme, null, modifier = m, onClick = onAppearance) }
+                    }
                     add { m -> PopoverRow(TmIcons.Settings, s.navSettings, null, modifier = m, onClick = onSettings) }
                     if (updateVersion != null) {
                         // Amber, as on the television's rail and the desktop's side bar: the one row that is news.
@@ -1096,7 +1152,7 @@ private val RAIL_MARGIN = 12.dp
 private val BAR_SPACING = 4.dp
 private val PICTURE = 30.dp
 internal val BAR_SHADOW = 8.dp
-private val POPOVER_WIDTH = 208.dp
+private val POPOVER_WIDTH = 240.dp
 private val POPOVER_ROW = 44.dp
 
 /** The popover's rows before the divider: the four lists; Settings and Update come after it. */

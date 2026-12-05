@@ -735,7 +735,11 @@ fun SettingsScreen(
                 // The choices below, live: a card drawn in the theme, colour, typeface and contrast as they stand.
                 item(key = "appearance_preview") {
                     com.tmplayer.ui.components.AppearancePreview(
-                        Modifier.padding(horizontal = if (touch) 16.dp else 0.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = if (touch) 16.dp else 0.dp, vertical = 8.dp),
+                        currentTheme = themeChoice,
+                        pureBlack = pureBlack,
+                        accent = accent,
+                        onSelectTheme = { scope.launch { settings.setThemeChoice(it) } },
                     )
                 }
                 // First, on both devices: a stick often lives on a screen in a bright room, so the theme
@@ -3001,6 +3005,7 @@ internal fun SectionTitle(text: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThemePicker(current: ThemeChoice, onPick: (ThemeChoice) -> Unit) {
+    val segStrings = LocalStrings.current
     val options = ThemeChoice.entries
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -3012,7 +3017,11 @@ private fun ThemePicker(current: ThemeChoice, onPick: (ThemeChoice) -> Unit) {
                     // The word alone is ambiguous read aloud, so the spoken label is the sentence.
                     modifier = Modifier.semantics { contentDescription = choice.description },
                     label = {
-                        M3Text(if (choice == ThemeChoice.LiquidAmoled) "Liquid" else choice.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        M3Text(
+                            if (choice == ThemeChoice.LiquidAmoled) segStrings.themeLiquidShort else choice.label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
                 )
             }

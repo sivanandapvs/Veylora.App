@@ -62,6 +62,16 @@ class ThemeTokensTest {
         assertTrue(contrast(OnArtMuted.compositeOver(ground), ground) >= 4.5f)
     }
 
+    @Test
+    fun `night and pure black modes preserve accessible text contrast`() {
+        for (scheme in listOf(TmSchemes.Night, TmSchemes.Black, TmSchemes.of(dark = true, black = true))) {
+            assertTrue(contrast(scheme.onSurface, scheme.background) >= 12f)
+            assertTrue(contrast(scheme.onSurfaceVariant, scheme.background) >= 4.5f)
+            assertTrue(contrast(scheme.onSurfaceVariant, scheme.surfaceContainerLow) >= 4.5f)
+        }
+        assertEquals(Color.Black, TmSchemes.Black.background)
+    }
+
     private fun contrast(a: Color, b: Color): Float {
         val (light, dark) = listOf(a.luminance(), b.luminance()).sortedDescending()
         return (light + 0.05f) / (dark + 0.05f)

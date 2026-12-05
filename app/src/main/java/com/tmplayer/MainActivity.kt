@@ -647,31 +647,7 @@ private fun Root() {
     }
     val watchedStore = remember { WatchedStore(context) }
 
-    // The status and gesture bars draw their icons over the app's own background, and
-    // `enableEdgeToEdge` decides their colour once at launch from the system setting. The app's
-    // own theme can disagree with it, so the icon appearance is kept in step here.
-    val dark = LocalDarkTheme.current
-    val activity = LocalActivity.current
-    LaunchedEffect(dark, activity) {
-        val window = activity?.window ?: return@LaunchedEffect
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
-        }
-    }
-    // The window's own ground, from the theme rather than the launch resource, so what shows
-    // behind a screen's edge or during a transition is true black under Pure black too.
-    val ground = Tone.background
-    LaunchedEffect(ground, activity) {
-        // None on a television: the shell's root paints the same ground over the whole window on
-        // every frame (the box round the loader below), so the window's own was a second
-        // full-screen fill under it, which a TV stick's GPU paid for on each frame of every press.
-        if (activity != null && FormFactor.isTv(activity)) {
-            activity.window?.setBackgroundDrawable(null)
-            return@LaunchedEffect
-        }
-        activity?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(ground.toArgb()))
-    }
+    com.tmplayer.ui.theme.SyncSystemBars()
 
     // The setup after sign in (CP67), armed by a sign in screen. False until the store answers,
     // which is right for everybody already signed in: they are never asked.
@@ -1955,6 +1931,18 @@ private fun Root() {
                 browseTo(BrowseSection.of(BrowseTab.History))
             },
             onUpdate = { showUpdate = true },
+            torBoxConnected = torboxConnected,
+            onTorBox = {
+                context.startActivity(Intent(context, com.tmplayer.torbox.TorBoxActivity::class.java))
+            },
+            onSync = {
+                openSettings()
+                settingsPage = SettingsPage.Account
+            },
+            onAppearance = {
+                openSettings()
+                settingsPage = SettingsPage.Appearance
+            },
         )
 
         // The television's top bar over Downloads, as it is over the browser's pages. Settings has

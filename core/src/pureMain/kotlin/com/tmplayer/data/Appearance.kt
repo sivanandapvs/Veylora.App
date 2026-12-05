@@ -17,7 +17,7 @@ enum class ThemeChoice(private val labelText: () -> String, private val descript
     Light({ L.themeLight }, { L.themeLightDetail }),
     Dark({ L.themeDark }, { L.themeDarkDetail }),
     Night({ L.themeNight }, { L.themeNightDetail }),
-    LiquidAmoled({ "Liquid AMOLED" }, { "Liquid AMOLED: true black with subtle glass surfaces" }),
+    LiquidAmoled({ L.themeLiquid }, { L.themeLiquidDetail }),
     ;
 
     /** Whether this choice is drawn dark whatever the device says: Dark. */
@@ -57,7 +57,7 @@ enum class ThemeChoice(private val labelText: () -> String, private val descript
             Light -> L.themeLightDetail
             Dark -> L.themeDarkDetail
             Night -> description
-            LiquidAmoled -> "Liquid AMOLED: true black with subtle glass surfaces"
+            LiquidAmoled -> description
         }
 
     companion object {
