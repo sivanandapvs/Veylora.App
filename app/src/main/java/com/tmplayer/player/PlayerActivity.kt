@@ -1809,6 +1809,30 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     private var cloudSource = com.tmplayer.torbox.TorBoxSource.Torrents
     private var cloudTransferName = ""
     private var cloudUrl: String? = null
+    private var rollingLoadPlan = com.tmplayer.player.RollingBufferCalculator.loadPlan(
+        forwardMinutes = com.tmplayer.player.RollingBufferCalculator.DEFAULT_FORWARD_MINUTES,
+        startupSeconds = com.tmplayer.player.RollingBufferCalculator.DEFAULT_STARTUP_SECONDS,
+        strategy = com.tmplayer.player.RollingBufferStrategy.Balanced,
+        lowRam = false,
+    )
+    private var rollingAutoClean = true
+    private var rollingStreamIds: List<Int> = emptyList()
+
+    private suspend fun loadRollingBufferConfig() {
+        val mins = runCatching { settings.rollingBufferMinutesNow() }
+            .getOrDefault(com.tmplayer.player.RollingBufferCalculator.DEFAULT_FORWARD_MINUTES)
+        val startup = runCatching { settings.rollingBufferStartupSecNow() }
+            .getOrDefault(com.tmplayer.player.RollingBufferCalculator.DEFAULT_STARTUP_SECONDS)
+        val strategy = runCatching { settings.rollingBufferStrategyNow() }
+            .getOrDefault(com.tmplayer.player.RollingBufferStrategy.Balanced)
+        rollingAutoClean = runCatching { settings.rollingBufferAutoCleanNow() }.getOrDefault(true)
+        rollingLoadPlan = com.tmplayer.player.RollingBufferCalculator.loadPlan(
+            forwardMinutes = mins,
+            startupSeconds = startup,
+            strategy = strategy,
+            lowRam = targetBufferBytes() <= LOW_RAM_BUFFER_BYTES,
+        )
+    }
     private var cloudResumeKey: String? = null
     private var cloudOpening: Job? = null
 
@@ -1852,6 +1876,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                         .stream(key, cloudTorrentId, cloudFileId, cloudSource)
                 }
                 videoScale = VideoScale.remembered(settings.videoScaleNow())
+                loadRollingBufferConfig()
                 val partTracks = takeCarriedTrackChoice(seriesKey)
                     ?: runCatching { settings.trackChoice(seriesKey) }.getOrDefault(TrackChoice())
                 tracks = partTracks
@@ -2010,6 +2035,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             val silenceRead = async { runCatching { settings.skipSilenceNow() }.getOrDefault(false) }
             val decoderRead = async { runCatching { settings.videoDecoderNow() }.getOrDefault(com.tmplayer.data.VideoDecoder.Automatic) }
             val styleRead = async { runCatching { settings.subtitleStyleNow() }.getOrDefault(SubtitleStyle()) }
+            val rollingConfigRead = async { loadRollingBufferConfig() }
             // Only a video from a message has somewhere to keep an offset; a file opened from
             // elsewhere starts in sync and forgets any change on the way out.
             val delaysRead = async { if (hasMessage()) runCatching { settings.syncDelays(chatId, messageId) }.getOrDefault(SyncDelays()) else null }
@@ -2100,6 +2126,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             skipSilence = silenceRead.await()
             videoDecoder = decoderRead.await()
             subtitleStyle = styleRead.await()
+            rollingConfigRead.await()
             applySubtitleStyle()
             delaysRead.await()?.let { syncDelays = it }
             subtitleDelayUs = syncDelays.subtitleMs * 1000
@@ -3649,17 +3676,12 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             )
             .setEnableDecoderFallback(true)
 
-        // Sized by the memory the system gives the app ([targetBufferBytes]): small on a 1 GB
-        // stick, where a generous buffer is what gets the app killed, generous elsewhere.
         val bufferBytes = targetBufferBytes()
-        // The back buffer is held inside the same byte budget as the buffer ahead, from the
-        // keyframe before it, so on a 20 MB budget ten seconds behind (more with a long GOP) of a
-        // high rate file left a few seconds ahead, or none, and the picture stalled with the line
-        // fine. There the back buffer is cut to a few seconds: a longer jump back reads the bytes
-        // off the disk, where the stream already put them.
-        val backBufferMs = if (bufferBytes <= LOW_RAM_BUFFER_BYTES) LOW_RAM_BACK_BUFFER_MS else BACK_BUFFER_MS
+        val lowRam = bufferBytes <= LOW_RAM_BUFFER_BYTES
+        val loadPlan = rollingLoadPlan
+        val backBufferMs = if (lowRam) minOf(loadPlan.backBufferMs, LOW_RAM_BACK_BUFFER_MS) else loadPlan.backBufferMs
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(BUFFER_MIN_MS, BUFFER_MAX_MS, BUFFER_PLAYBACK_MS, BUFFER_REBUFFER_MS)
+            .setBufferDurationsMs(loadPlan.minBufferMs, loadPlan.maxBufferMs, loadPlan.playbackStartMs, loadPlan.rebufferMs)
             // The same figures again for what Media3 calls local playback. Since 1.9.0 a file://
             // or content:// item gets one second of buffer on the theory that the whole file is
             // already on disk; this app's videos are still being written while they play, and one
@@ -3667,10 +3689,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             // not on Media3's local list today, but the values are pinned so a future scheme or a
             // future Media3 cannot quietly put the one-second rule back.
             .setBufferDurationsMsForLocalPlayback(
-                BUFFER_MIN_MS,
-                BUFFER_MAX_MS,
-                BUFFER_PLAYBACK_MS,
-                BUFFER_REBUFFER_MS,
+                loadPlan.minBufferMs,
+                loadPlan.maxBufferMs,
+                loadPlan.playbackStartMs,
+                loadPlan.rebufferMs,
             )
             .setTargetBufferBytes(bufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
@@ -5009,9 +5031,23 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         if (runCatching { settings.isKeptDownload(chatId, messageId) }.getOrDefault(true)) return false
         if (OfflineDownloads.isDownloading(fileId)) return false
         val free = runCatching { DiskSpace.read(applicationContext).freeBytes }.getOrDefault(0L)
-        val window = LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES, settings.lowStorageByteLimitNow())
+        val window = com.tmplayer.player.RollingBufferCalculator.targetBytes(
+            fileSizeBytes = fileSizeBytes,
+            durationSec = durationSec,
+            forwardMinutes = runCatching { settings.rollingBufferMinutesNow() }
+                .getOrDefault(com.tmplayer.player.RollingBufferCalculator.DEFAULT_FORWARD_MINUTES),
+            maxLimitBytes = runCatching { settings.lowStorageByteLimitNow() }
+                .getOrDefault(LowStorageWindow.WINDOW_BYTES),
+            strategy = runCatching { settings.rollingBufferStrategyNow() }
+                .getOrDefault(com.tmplayer.player.RollingBufferStrategy.Balanced),
+            fileName = mediaFileName,
+            mimeType = mediaMime,
+            freeBytes = free,
+            headroomBytes = CacheShelf.HEADROOM_BYTES,
+        )
         lowStorageHold = LowStorageStreams.allow(fileId, window)
         lowStorageFileId = fileId
+        rollingStreamIds = (rollingStreamIds + fileId).distinct()
         return true
     }
 
@@ -5414,7 +5450,20 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         )
         val window = if (lowStorage) {
             val free = runCatching { DiskSpace.read(applicationContext).freeBytes }.getOrDefault(0L)
-            LowStorageWindow.windowBytes(free, CacheShelf.HEADROOM_BYTES, settings.lowStorageByteLimitNow())
+            com.tmplayer.player.RollingBufferCalculator.targetBytes(
+                fileSizeBytes = fileSizeBytes,
+                durationSec = durationSec,
+                forwardMinutes = runCatching { settings.rollingBufferMinutesNow() }
+                    .getOrDefault(com.tmplayer.player.RollingBufferCalculator.DEFAULT_FORWARD_MINUTES),
+                maxLimitBytes = runCatching { settings.lowStorageByteLimitNow() }
+                    .getOrDefault(LowStorageWindow.WINDOW_BYTES),
+                strategy = runCatching { settings.rollingBufferStrategyNow() }
+                    .getOrDefault(com.tmplayer.player.RollingBufferStrategy.Balanced),
+                fileName = mediaFileName,
+                mimeType = mediaMime,
+                freeBytes = free,
+                headroomBytes = CacheShelf.HEADROOM_BYTES,
+            )
         } else {
             0L
         }
@@ -5424,7 +5473,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             SaveDataStreams.revoke(id)
             if (OfflineDownloads.isDownloading(id) || Td.localFileAvailability(id) == LocalFileAvailability.Complete) continue
             when {
-                lowStorage -> pieceBounds += Triple(id, LowStorageStreams.allow(id, window), true)
+                lowStorage -> {
+                    pieceBounds += Triple(id, LowStorageStreams.allow(id, window), true)
+                    rollingStreamIds = (rollingStreamIds + id).distinct()
+                }
                 saveData -> pieceBounds += Triple(id, SaveDataStreams.allow(id) { NetworkMonitor.metered.value }, false)
             }
         }
@@ -9156,8 +9208,22 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
      * episodes end well over the ceiling.
      */
     private fun trimCache() {
+        val rolledIds = rollingStreamIds
+        rollingStreamIds = emptyList()
         if (cloudTorrentId >= 0) return
+        val autoClean = rollingAutoClean
+        val downloaded = downloadedVideo != null
         App.backgroundScope.launch {
+            if (autoClean && !downloaded && rolledIds.isNotEmpty()) {
+                val keptDownload = if (hasMessage()) runCatching { settings.isKeptDownload(chatId, messageId) }.getOrDefault(false) else false
+                if (!keptDownload) {
+                    for (id in rolledIds) {
+                        if (id <= 0 || OfflineDownloads.isDownloading(id) || WatchCache.isPlaying(id)) continue
+                        runCatching { Td.cancelDownload(id) }
+                        runCatching { Td.deleteFile(id) }
+                    }
+                }
+            }
             runCatching { Td.trimStorage() }
             // And the videos with no owner, which the ceiling trim deliberately leaves alone.
             runCatching { WatchCache.sweep(applicationContext) }

@@ -116,6 +116,68 @@ fun StorageOverview(
                 }
             }
         }
+        val ownedParts = remember(figures) {
+            listOf(
+                StorageChart.Part.Downloads,
+                StorageChart.Part.Recent,
+                StorageChart.Part.Unfinished,
+                StorageChart.Part.Unmatched,
+                StorageChart.Part.Pictures,
+            ).filter { figures.bytes(it) > 0L }
+        }
+        if (measured && ownedParts.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ownedParts.forEach { part ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(storagePartColor(part)),
+                        )
+                        Text(
+                            storagePartName(part),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Tone.muted,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            f.bytes(figures.bytes(part)),
+                            style = MaterialTheme.typography.bodySmall.merge(Tabular),
+                            fontWeight = FontWeight.Medium,
+                            color = Tone.text,
+                        )
+                    }
+                }
+            }
+        }
+        val lowSpace = measured && figures.deviceTotal > 0L &&
+            (figures.deviceFree < LOW_SPACE_WARN_BYTES || figures.deviceFree.toDouble() / figures.deviceTotal < 0.10)
+        if (lowSpace) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(Corner.Small))
+                    .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    s.notifyLowStorageBody(free = f.bytes(figures.deviceFree)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         ReviewButton(
             label = if (busy) s.downloadsReviewFreeing else s.downloadsFreeUpSpace,
             icon = TmIcons.Delete,
@@ -633,3 +695,5 @@ internal fun ReviewButton(
 }
 
 private val Tabular = TextStyle(fontFeatureSettings = "tnum")
+
+private const val LOW_SPACE_WARN_BYTES = 1_000L * 1024L * 1024L

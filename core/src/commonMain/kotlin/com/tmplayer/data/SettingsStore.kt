@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.tmplayer.player.LowStorageWindow
+import com.tmplayer.player.RollingBufferCalculator
+import com.tmplayer.player.RollingBufferStrategy
 import com.tmplayer.player.SpeedMemory
 import com.tmplayer.player.SubtitleStyle
 import com.tmplayer.player.SyncDelays
@@ -84,6 +86,10 @@ private val SAVE_MOBILE_DATA = booleanPreferencesKey("save_mobile_data")
 private val REMOVE_AFTER_WATCHING = booleanPreferencesKey("remove_after_watching")
 private val LOW_STORAGE_BYTE_LIMIT = longPreferencesKey("low_storage_byte_limit")
 private val LOW_STORAGE_MODE = booleanPreferencesKey("low_storage_mode")
+private val ROLLING_BUFFER_MINUTES = longPreferencesKey("rolling_buffer_minutes")
+private val ROLLING_BUFFER_STARTUP_SEC = longPreferencesKey("rolling_buffer_startup_sec")
+private val ROLLING_BUFFER_STRATEGY = stringPreferencesKey("rolling_buffer_strategy")
+private val ROLLING_BUFFER_AUTO_CLEAN = booleanPreferencesKey("rolling_buffer_auto_clean")
 // Android's chosen place for downloads (HX26): an absolute path to a volume's app-specific
 // folder, or blank for the default, internal storage. Left out of backups; see
 // BackupCoverageTest for why a path to this device's disk cannot travel to another one.
@@ -827,6 +833,42 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
 
     suspend fun setLowStorageByteLimit(value: Long) {
         prefs.edit { it[LOW_STORAGE_BYTE_LIMIT] = LowStorageWindow.byteLimit(value) }
+    }
+
+    /** Forward rolling buffer target in minutes ("Stream Fetch Bit Mode", default 15 minutes). */
+    val rollingBufferMinutes: Flow<Long> = read { RollingBufferCalculator.minutes(it[ROLLING_BUFFER_MINUTES]) }
+
+    suspend fun rollingBufferMinutesNow(): Long = rollingBufferMinutes.first()
+
+    suspend fun setRollingBufferMinutes(minutes: Long) {
+        prefs.edit { it[ROLLING_BUFFER_MINUTES] = RollingBufferCalculator.minutes(minutes) }
+    }
+
+    /** Minimum startup buffer in seconds before playback begins. */
+    val rollingBufferStartupSec: Flow<Long> = read { RollingBufferCalculator.startupSeconds(it[ROLLING_BUFFER_STARTUP_SEC]) }
+
+    suspend fun rollingBufferStartupSecNow(): Long = rollingBufferStartupSec.first()
+
+    suspend fun setRollingBufferStartupSec(seconds: Long) {
+        prefs.edit { it[ROLLING_BUFFER_STARTUP_SEC] = RollingBufferCalculator.startupSeconds(seconds) }
+    }
+
+    /** Buffering strategy (Conservative / Balanced / Aggressive). */
+    val rollingBufferStrategy: Flow<RollingBufferStrategy> = read { RollingBufferCalculator.strategy(it[ROLLING_BUFFER_STRATEGY]) }
+
+    suspend fun rollingBufferStrategyNow(): RollingBufferStrategy = rollingBufferStrategy.first()
+
+    suspend fun setRollingBufferStrategy(value: RollingBufferStrategy) {
+        prefs.edit { it[ROLLING_BUFFER_STRATEGY] = value.name }
+    }
+
+    /** Automatically clean temporary rolling cache once playback finishes. */
+    val rollingBufferAutoClean: Flow<Boolean> = read { it[ROLLING_BUFFER_AUTO_CLEAN] ?: true }
+
+    suspend fun rollingBufferAutoCleanNow(): Boolean = prefs.data.first()[ROLLING_BUFFER_AUTO_CLEAN] ?: true
+
+    suspend fun setRollingBufferAutoClean(enabled: Boolean) {
+        prefs.edit { it[ROLLING_BUFFER_AUTO_CLEAN] = enabled }
     }
 
     /**

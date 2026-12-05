@@ -517,4 +517,69 @@ class DownloadWindowTest {
     fun `the back buffer and its alignment stay inside the seek slack`() {
         assertTrue(LowStorageWindow.BACK_BYTES + LowStorageWindow.ALIGN_BYTES <= DownloadWindow.FORWARD_SLACK_BYTES)
     }
+
+    @Test
+    fun `rolling buffer converts forward minutes, bitrate, and container overhead into bounded window bytes`() {
+        val mb = 1024L * 1024L
+        // 8 Mbps (~1 MB/s) * 15 min (900 s) ~ 900 MB, capped by user limit 200 MB.
+        val capped = RollingBufferCalculator.targetBytes(
+            fileSizeBytes = 3_600_000_000L,
+            durationSec = 3600,
+            forwardMinutes = 15L,
+            maxLimitBytes = 200 * mb,
+            strategy = RollingBufferStrategy.Balanced,
+            fileName = "Movie.mkv",
+        )
+        assertEquals(200 * mb, capped)
+
+        // Low-bitrate stream (1000 KB/s => ~400 KB/s over 5 min) scales proportionally under 200 MB cap.
+        val scaledMkv = RollingBufferCalculator.targetBytes(
+            fileSizeBytes = 100 * mb,
+            durationSec = 3600,
+            forwardMinutes = 15L,
+            maxLimitBytes = 512 * mb,
+            strategy = RollingBufferStrategy.Balanced,
+            fileName = "Show.mkv",
+        )
+        val scaledMp4 = RollingBufferCalculator.targetBytes(
+            fileSizeBytes = 100 * mb,
+            durationSec = 3600,
+            forwardMinutes = 15L,
+            maxLimitBytes = 512 * mb,
+            strategy = RollingBufferStrategy.Balanced,
+            fileName = "Show.mp4",
+        )
+        assertTrue(scaledMkv >= scaledMp4)
+        assertTrue(scaledMkv >= RollingBufferCalculator.MIN_WINDOW_BYTES)
+
+        val conservative = RollingBufferCalculator.targetBytes(
+            fileSizeBytes = 2_000 * mb,
+            durationSec = 7200,
+            forwardMinutes = 15L,
+            maxLimitBytes = 512 * mb,
+            strategy = RollingBufferStrategy.Conservative,
+            fileName = "Film.mkv",
+        )
+        val aggressive = RollingBufferCalculator.targetBytes(
+            fileSizeBytes = 2_000 * mb,
+            durationSec = 7200,
+            forwardMinutes = 15L,
+            maxLimitBytes = 512 * mb,
+            strategy = RollingBufferStrategy.Aggressive,
+            fileName = "Film.mkv",
+        )
+        assertTrue(aggressive > conservative)
+        assertEquals(15L, RollingBufferCalculator.minutes(null))
+        assertEquals(3L, RollingBufferCalculator.startupSeconds(null))
+    }
+
+    @Test
+    fun `rolling load plan respects startup seconds, strategy, and low RAM limits`() {
+        val tvLowRam = RollingBufferCalculator.loadPlan(15L, 2L, RollingBufferStrategy.Aggressive, lowRam = true)
+        val phone = RollingBufferCalculator.loadPlan(30L, 5L, RollingBufferStrategy.Balanced, lowRam = false)
+        assertEquals(2_000, tvLowRam.playbackStartMs)
+        assertEquals(5_000, phone.playbackStartMs)
+        assertTrue(tvLowRam.backBufferMs <= 10_000)
+        assertTrue(phone.maxBufferMs > tvLowRam.maxBufferMs)
+    }
 }

@@ -316,7 +316,19 @@ fun SettingsScreen(
     val downloadFirst by settings.downloadBeforePlaying.collectAsStateWithLifecycle(initialValue = false)
     val lowStorage by settings.lowStorageMode.collectAsStateWithLifecycle(initialValue = false)
     val streamLimits = com.tmplayer.player.LowStorageWindow.BYTE_LIMITS
-    val streamLimit by settings.lowStorageByteLimit.collectAsStateWithLifecycle(initialValue = streamLimits.last())
+    val streamLimit by settings.lowStorageByteLimit.collectAsStateWithLifecycle(initialValue = com.tmplayer.player.LowStorageWindow.WINDOW_BYTES)
+    val rollingMinutes by settings.rollingBufferMinutes.collectAsStateWithLifecycle(
+        initialValue = com.tmplayer.player.RollingBufferCalculator.DEFAULT_FORWARD_MINUTES,
+    )
+    val rollingMinutePresets = com.tmplayer.player.RollingBufferCalculator.FORWARD_MINUTE_PRESETS
+    val rollingStartupSec by settings.rollingBufferStartupSec.collectAsStateWithLifecycle(
+        initialValue = com.tmplayer.player.RollingBufferCalculator.DEFAULT_STARTUP_SECONDS,
+    )
+    val rollingStartupPresets = com.tmplayer.player.RollingBufferCalculator.STARTUP_SECOND_PRESETS
+    val rollingStrategy by settings.rollingBufferStrategy.collectAsStateWithLifecycle(
+        initialValue = com.tmplayer.player.RollingBufferStrategy.Balanced,
+    )
+    val rollingAutoClean by settings.rollingBufferAutoClean.collectAsStateWithLifecycle(initialValue = true)
     val removeAfterWatching by settings.removeAfterWatching.collectAsStateWithLifecycle(initialValue = false)
     val autoplayNext by settings.autoplayNext.collectAsStateWithLifecycle(initialValue = true)
     val resumeRewindMs by settings.resumeRewindMs.collectAsStateWithLifecycle(initialValue = ResumeRewind.DEFAULT_MS)
@@ -1527,6 +1539,64 @@ fun SettingsScreen(
                             },
                         )
                     }
+                }
+                item(key = "rolling-buffer-minutes") {
+                    val index = rollingMinutePresets.indexOf(rollingMinutes)
+                    StepperRow(
+                        title = s.settingsRollingBufferMinutes,
+                        subtitle = s.settingsRollingBufferMinutesDetail,
+                        value = s.settingsRollingBufferMinutesValue(minutes = rollingMinutes),
+                        icon = TmIcons.Clock,
+                        canDecrease = index > 0,
+                        canIncrease = index in 0 until rollingMinutePresets.lastIndex,
+                        onStep = { direction ->
+                            rollingMinutePresets.getOrNull(index + direction)?.let { mins ->
+                                scope.launch { settings.setRollingBufferMinutes(mins) }
+                            }
+                        },
+                    )
+                }
+                item(key = "rolling-buffer-startup") {
+                    val index = rollingStartupPresets.indexOf(rollingStartupSec)
+                    StepperRow(
+                        title = s.settingsRollingBufferStartup,
+                        subtitle = s.settingsRollingBufferStartupDetail,
+                        value = s.settingsRollingBufferStartupValue(seconds = rollingStartupSec),
+                        icon = TmIcons.Play,
+                        canDecrease = index > 0,
+                        canIncrease = index in 0 until rollingStartupPresets.lastIndex,
+                        onStep = { direction ->
+                            rollingStartupPresets.getOrNull(index + direction)?.let { secs ->
+                                scope.launch { settings.setRollingBufferStartupSec(secs) }
+                            }
+                        },
+                    )
+                }
+                item(key = "rolling-buffer-strategy") {
+                    val strategies = com.tmplayer.player.RollingBufferStrategy.entries
+                    val strategyDetail = when (rollingStrategy) {
+                        com.tmplayer.player.RollingBufferStrategy.Conservative -> s.settingsRollingBufferStrategyConservative
+                        com.tmplayer.player.RollingBufferStrategy.Balanced -> s.settingsRollingBufferStrategyBalanced
+                        com.tmplayer.player.RollingBufferStrategy.Aggressive -> s.settingsRollingBufferStrategyAggressive
+                    }
+                    ActionRow(
+                        title = s.settingsRollingBufferStrategy,
+                        subtitle = strategyDetail,
+                        icon = TmIcons.Frames,
+                        onClick = {
+                            val next = strategies[(rollingStrategy.ordinal + 1) % strategies.size]
+                            scope.launch { settings.setRollingBufferStrategy(next) }
+                        },
+                    )
+                }
+                item(key = "rolling-buffer-auto-clean") {
+                    ToggleRow(
+                        title = s.settingsRollingAutoClean,
+                        subtitle = s.settingsRollingAutoCleanDetail,
+                        icon = TmIcons.Delete,
+                        checked = rollingAutoClean,
+                        onToggle = { scope.launch { settings.setRollingBufferAutoClean(!rollingAutoClean) } },
+                    )
                 }
                 // Its notification, beside the mode it is about rather than on the Notifications
                 // page (2026-11-01). A phone's only, as that page is: a TV posts none (CP76).

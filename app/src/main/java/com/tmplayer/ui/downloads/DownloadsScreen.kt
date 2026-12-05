@@ -972,6 +972,43 @@ fun DownloadsScreen(
             busy = freeUpBusy,
             result = freeUpResult,
             onFreeUp = { if (!freeUpBusy) freeingUp = true },
+            onClearWatchCache = if (split.cachedBytes + split.strayBytes > 0L) {
+                {
+                    if (!freeUpBusy) {
+                        scope.launch {
+                            freeUpBusy = true
+                            val freed = withContext(Dispatchers.IO) {
+                                runCatching { com.tmplayer.data.WatchCache.clearAll(context) }.getOrDefault(0L)
+                            }
+                            refresh(history)
+                            freeUpBusy = false
+                            freeUpResult = com.tmplayer.ui.components.freeUpResult(
+                                com.tmplayer.data.FreeUpReview.Outcome(freed, 0),
+                            )
+                        }
+                    }
+                }
+            } else null,
+            onClearArtworkCache = if (split.posterBytes > 0L) {
+                {
+                    if (!freeUpBusy) {
+                        scope.launch {
+                            freeUpBusy = true
+                            val freed = withContext(Dispatchers.IO) {
+                                val bytes = split.posterBytes
+                                runCatching { Td.clearPicturesAndPreviews() }
+                                runCatching { com.tmplayer.online.OnlineMetadata.current?.purgeImages() }
+                                bytes
+                            }
+                            refresh(history)
+                            freeUpBusy = false
+                            freeUpResult = com.tmplayer.ui.components.freeUpResult(
+                                com.tmplayer.data.FreeUpReview.Outcome(freed, 0),
+                            )
+                        }
+                    }
+                }
+            } else null,
         )
     }
     // What each of the television's tabs lists.
@@ -1586,22 +1623,49 @@ internal fun StorageSummary(
     onFreeUp: () -> Unit,
     busy: Boolean = false,
     result: String? = null,
+    onClearWatchCache: (() -> Unit)? = null,
+    onClearArtworkCache: (() -> Unit)? = null,
 ) {
     val tv = !isTouch()
+    val s = LocalStrings.current
     Card(
         Modifier.fillMaxWidth().padding(CARD_EDGE),
         shape = if (tv) RoundedCornerShape(Corner.Large) else MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = Tone.surface),
     ) {
-        StorageOverview(
-            figures = figures,
-            measured = measured,
-            nothingToFree = nothingToFree,
-            onFreeUp = onFreeUp,
-            busy = busy,
-            result = result,
-            modifier = Modifier.padding(CARD_PAD),
-        )
+        Column(Modifier.padding(CARD_PAD), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            StorageOverview(
+                figures = figures,
+                measured = measured,
+                nothingToFree = nothingToFree,
+                onFreeUp = onFreeUp,
+                busy = busy,
+                result = result,
+            )
+            if (measured && !busy && (onClearWatchCache != null || onClearArtworkCache != null)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    onClearWatchCache?.let { clearWatch ->
+                        OutlinedButton(
+                            onClick = clearWatch,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(s.downloadsClearWatchCache, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    onClearArtworkCache?.let { clearArt ->
+                        OutlinedButton(
+                            onClick = clearArt,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(s.downloadsClearArtworkCache, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

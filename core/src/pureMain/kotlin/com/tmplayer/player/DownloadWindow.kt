@@ -91,7 +91,14 @@ object DownloadWindow {
  */
 object LowStorageWindow {
 
-    val BYTE_LIMITS = listOf(64L * 1024 * 1024, 128L * 1024 * 1024, 200L * 1024 * 1024)
+    val BYTE_LIMITS = listOf(
+        64L * 1024 * 1024,
+        128L * 1024 * 1024,
+        200L * 1024 * 1024,
+        512L * 1024 * 1024,
+        1024L * 1024 * 1024,
+        2048L * 1024 * 1024,
+    )
 
     fun byteLimit(stored: Long?): Long = stored?.takeIf { it in BYTE_LIMITS } ?: WINDOW_BYTES
 
@@ -286,5 +293,116 @@ object LowStorageWindow {
     fun rollStart(position: Long): Long {
         val back = (position - BACK_BYTES).coerceAtLeast(0)
         return back - back % ALIGN_BYTES
+    }
+}
+
+/** Buffering aggressiveness for Stream Fetch Bit Mode (time-based rolling buffer). */
+enum class RollingBufferStrategy(
+    val forwardFactor: Double,
+    val vbrMargin: Double,
+    val backSeconds: Int,
+) {
+    Conservative(forwardFactor = 0.65, vbrMargin = 1.15, backSeconds = 15),
+    Balanced(forwardFactor = 1.00, vbrMargin = 1.25, backSeconds = 30),
+    Aggressive(forwardFactor = 1.40, vbrMargin = 1.40, backSeconds = 60),
+}
+
+/** Dynamic ExoPlayer RAM buffer plan derived from rolling buffer preferences and device heap. */
+data class RollingLoadPlan(
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val playbackStartMs: Int,
+    val rebufferMs: Int,
+    val backBufferMs: Int,
+)
+
+/**
+ * Time-to-byte rolling buffer calculator for Stream Fetch Bit Mode.
+ *
+ * Converts configured forward buffer duration (default 15 minutes) into bounded disk cache size
+ * using actual average stream bitrate, container overhead (MKV/MP4/TS), VBR swing allowance,
+ * user cap, and device free-space headroom.
+ */
+object RollingBufferCalculator {
+    const val DEFAULT_FORWARD_MINUTES = 15L
+    val FORWARD_MINUTE_PRESETS = listOf(5L, 10L, 15L, 20L, 30L, 45L, 60L)
+
+    const val DEFAULT_STARTUP_SECONDS = 3L
+    val STARTUP_SECOND_PRESETS = listOf(2L, 3L, 5L, 8L)
+
+    const val DEFAULT_BITRATE_BPS = 8_000_000L
+    const val MIN_WINDOW_BYTES = LowStorageWindow.MIN_WINDOW_BYTES
+
+    fun minutes(stored: Long?): Long =
+        stored?.takeIf { it in FORWARD_MINUTE_PRESETS } ?: DEFAULT_FORWARD_MINUTES
+
+    fun startupSeconds(stored: Long?): Long =
+        stored?.takeIf { it in STARTUP_SECOND_PRESETS } ?: DEFAULT_STARTUP_SECONDS
+
+    fun strategy(stored: String?): RollingBufferStrategy =
+        RollingBufferStrategy.entries.firstOrNull { it.name.equals(stored, ignoreCase = true) }
+            ?: RollingBufferStrategy.Balanced
+
+    fun containerOverhead(fileName: String, mimeType: String = ""): Double {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val mime = mimeType.lowercase()
+        return when {
+            ext == "ts" || ext == "m2ts" || ext == "mts" || "mp2t" in mime -> 1.10
+            ext == "mkv" || ext == "avi" || "matroska" in mime -> 1.06
+            ext == "mp4" || ext == "m4v" || ext == "mov" || ext == "webm" || "mp4" in mime -> 1.03
+            else -> 1.05
+        }
+    }
+
+    /**
+     * Byte window to allow on disk for [forwardMinutes] of playback ahead, constrained by [maxLimitBytes]
+     * and `[freeBytes] - [headroomBytes]` while guaranteeing safe alignment.
+     */
+    fun targetBytes(
+        fileSizeBytes: Long,
+        durationSec: Int,
+        forwardMinutes: Long,
+        maxLimitBytes: Long,
+        strategy: RollingBufferStrategy,
+        fileName: String = "",
+        mimeType: String = "",
+        freeBytes: Long = Long.MAX_VALUE,
+        headroomBytes: Long = 0L,
+    ): Long {
+        val bytesPerSec = if (fileSizeBytes > 0L && durationSec > 0) {
+            fileSizeBytes.toDouble() / durationSec.toDouble()
+        } else {
+            DEFAULT_BITRATE_BPS / 8.0
+        }
+        val mins = minutes(forwardMinutes).toDouble()
+        val overhead = containerOverhead(fileName, mimeType)
+        val estimate = bytesPerSec * (mins * 60.0) * strategy.forwardFactor * strategy.vbrMargin * overhead
+        val safeCap = maxOf(LowStorageWindow.MIN_WINDOW_BYTES, maxLimitBytes)
+        val target = maxOf(MIN_WINDOW_BYTES.toDouble(), estimate).toLong()
+            .coerceIn(LowStorageWindow.MIN_WINDOW_BYTES, safeCap)
+        val aligned = ((target + LowStorageWindow.ALIGN_BYTES - 1L) / LowStorageWindow.ALIGN_BYTES) *
+            LowStorageWindow.ALIGN_BYTES
+        return LowStorageWindow.windowBytes(freeBytes, headroomBytes, aligned.coerceAtMost(safeCap))
+    }
+
+    fun loadPlan(
+        forwardMinutes: Long,
+        startupSeconds: Long,
+        strategy: RollingBufferStrategy,
+        lowRam: Boolean,
+    ): RollingLoadPlan {
+        val baseStartMs = (startupSeconds(startupSeconds) * 1_000L).toInt()
+        val rebufferMs = (baseStartMs * 2).coerceIn(2_000, 12_000)
+        val desiredMaxMs = (minutes(forwardMinutes) * 60_000L * strategy.forwardFactor).toLong()
+            .coerceIn(30_000L, if (lowRam) 90_000L else 180_000L).toInt()
+        val minMs = minOf(desiredMaxMs, if (lowRam) 20_000 else 45_000)
+        val backMs = (strategy.backSeconds * 1_000).coerceAtMost(if (lowRam) 10_000 else 60_000)
+        return RollingLoadPlan(
+            minBufferMs = minMs,
+            maxBufferMs = maxOf(minMs, desiredMaxMs),
+            playbackStartMs = baseStartMs,
+            rebufferMs = maxOf(baseStartMs, rebufferMs),
+            backBufferMs = backMs,
+        )
     }
 }
