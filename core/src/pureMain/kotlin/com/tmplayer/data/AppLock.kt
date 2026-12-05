@@ -171,6 +171,8 @@ sealed interface PinCheck {
 object AppLockSession {
     private val state = MutableStateFlow(false)
 
+    private val lockListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
     val unlocked: StateFlow<Boolean> = state.asStateFlow()
 
     fun unlock() {
@@ -178,7 +180,13 @@ object AppLockSession {
     }
 
     fun lock() {
+        val was = state.value
         state.value = false
+        if (was) for (listener in lockListeners) runCatching(listener)
+    }
+
+    fun onLock(block: () -> Unit) {
+        lockListeners += block
     }
 }
 

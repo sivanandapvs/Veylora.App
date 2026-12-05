@@ -206,12 +206,22 @@ fun SettingsPage(
         PinFlowPad(flow, state, appLock, scope, toast, onNext = { pinFlow = it }, onKidsChats = { pickingKidsChats = true })
         return
     }
-    // The Devices page (CP83), in place of Settings while it is open, so it is behind the same PIN
-    // and goes with Settings when the window moves elsewhere.
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { com.tmplayer.ui.settings.DevicesScreenState.open = false } }
+    // The Devices and Sync channel pages, in place of Settings while open, so they sit behind the
+    // same PIN and go with Settings when the window moves elsewhere.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            com.tmplayer.ui.settings.DevicesScreenState.open = false
+            com.tmplayer.ui.settings.SyncChannelScreenState.open = false
+        }
+    }
     if (com.tmplayer.ui.settings.DevicesScreenState.open) {
         CoverWindowControls()
         com.tmplayer.ui.settings.DevicesScreen(onClose = { com.tmplayer.ui.settings.DevicesScreenState.open = false })
+        return
+    }
+    if (com.tmplayer.ui.settings.SyncChannelScreenState.open) {
+        CoverWindowControls()
+        com.tmplayer.ui.settings.SyncChannelScreen(settings, onClose = { com.tmplayer.ui.settings.SyncChannelScreenState.open = false })
         return
     }
 

@@ -8,6 +8,7 @@ import com.tmplayer.data.AndroidStorage
 import com.tmplayer.data.AppLockSession
 import com.tmplayer.data.ChatGate
 import com.tmplayer.data.AppLocales
+import com.tmplayer.data.BookmarkStore
 import com.tmplayer.data.CrashReports
 import com.tmplayer.data.DownloadRelocation
 import com.tmplayer.data.LocalDownloads
@@ -220,10 +221,28 @@ class App : Application() {
             omdbKey = BuildConfig.OMDB_API_KEY,
         ).also { metadata -> backgroundScope.launch { runCatching { metadata.warmUp() }; runCatching { metadata.cache.prune() } } }
         Thumbnails.connectivity = NetworkMonitor
+        // Resume on other devices (ResumeSync): the shared watched file, the line's metered state for
+        // Save mobile data, and whether this is a TV, where that switch holds nothing back.
+        com.tmplayer.data.ResumeSync.install(
+            watched = WatchedStore(this),
+            connectivity = NetworkMonitor,
+            television = com.tmplayer.data.FormFactor.isTv(this),
+            appVersion = BuildConfig.VERSION_NAME,
+            bookmarks = BookmarkStore(this),
+            lowEnd = (getSystemService(ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true,
+        )
         NetworkMonitor.start(this)
         // TDLib takes a moment to open its database; starting here means the login screen is
         // already showing a QR code by the time the user has finished reading the first line.
         Td.start(this)
+        // Track whether TorBox is already linked so sync gates TorBox hydration honestly at launch.
+        backgroundScope.launch { runCatching { com.tmplayer.torbox.TorBoxCredentials(this@App).read() } }
+        // Register all per-account stores and lock listeners so switches/removals stay isolated.
+        SettingsStore(this)
+        WatchedStore(this)
+        BookmarkStore(this)
+        com.tmplayer.data.Accounts.storesRegistered()
+        com.tmplayer.data.ProfileUnlock.install()
         // Which pictures this device plays smoothly (HX2): the copy chooser and the player ask it.
         com.tmplayer.player.DeviceDecode.start(this)
         // Which way up the player opens, fetched now so it is in hand before anybody reaches a
@@ -267,12 +286,15 @@ class App : Application() {
         private var started = 0
 
         override fun onActivityStarted(activity: android.app.Activity) {
+            if (started == 0) com.tmplayer.data.ProfileUnlock.onForeground()
             started++
             inFront = true
             // The automatic update's wait for an idle app is called off (HX5).
             com.tmplayer.data.AutoUpdater.onForeground()
             // Back in view: TDLib reopens a line it lost in the background at once (Td).
             Td.onForegroundChanged(true)
+            // A sync held back while the app was away (a low end device) goes on now.
+            com.tmplayer.data.ResumeSync.setForeground(true)
         }
 
         override fun onActivityStopped(activity: android.app.Activity) {
@@ -282,6 +304,7 @@ class App : Application() {
             if (started == 0 && !activity.isChangingConfigurations) {
                 AppLockSession.lock()
                 Td.onForegroundChanged(false)
+                com.tmplayer.data.ResumeSync.setForeground(false)
                 // With "Install updates by itself" on, one look a few minutes from now (HX5).
                 com.tmplayer.data.AutoUpdater.onBackground(activity.applicationContext)
             }

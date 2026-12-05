@@ -128,7 +128,10 @@ internal class ExitAnswers(private val file: File) {
             file.parentFile?.mkdirs()
             val partial = File(file.path + ".part")
             partial.outputStream().use { props.store(it, null) }
-            partial.renameTo(file)
+            if (!partial.renameTo(file)) {
+                file.delete()
+                partial.renameTo(file)
+            }
         }
     }
 

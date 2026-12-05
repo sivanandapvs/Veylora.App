@@ -39,6 +39,9 @@ data class ResumeRecord(
     /** Provider-specific identity for non-Telegram media (e.g., TorBox). */
     val identity: MediaIdentity? = null,
 ) {
+    /** Stable key under which progress and sync entries are stored across providers. */
+    val progressKey: String get() = identity?.key ?: ProgressKeys.of(chatId, messageId)
+
     val fraction: Float
         get() = if (durationMs <= 0) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
 
@@ -166,7 +169,7 @@ data class ResumeRecord(
                 return null
             }
             val fileId = parts[0].toIntOrNull() ?: return null
-            if (fileId <= 0) return null
+            if (fileId < 0 || (identity !is MediaIdentity.TorBox && fileId == 0)) return null
             val title = parts[1]
             if (title.isBlank()) return null
 

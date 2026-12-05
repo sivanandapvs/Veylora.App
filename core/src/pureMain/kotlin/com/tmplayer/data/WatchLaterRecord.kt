@@ -31,18 +31,22 @@ data class WatchLaterRecord(
     val addedAt: Long,
     /** The show's grouping key ([Series.key]) for a show saved whole; empty for one video. */
     val series: String = "",
+    /** Provider-specific identity for non-Telegram media (e.g. TorBox). */
+    val identity: MediaIdentity? = null,
 ) {
     /** The video this line draws (the anchor episode's, for a show): art and tiles are looked up by it. */
-    val key: String get() = ProgressKeys.of(chatId, messageId)
+    val key: String get() = identity?.key ?: ProgressKeys.of(chatId, messageId)
 
     /** A whole show rather than one video. */
     val isShow: Boolean get() = series.isNotEmpty()
 
     /**
      * The line's own name in the store, which Remove, Undo and a backup go by: [key] for a video,
-     * the chat and the show's key for a show ([showId]).
+     * the chat (or provider prefix) and the show's key for a show ([showId]).
      */
-    val id: String get() = if (isShow) showId(chatId, series) else key
+    val id: String get() = if (isShow) {
+        if (identity is MediaIdentity.TorBox) torBoxShowId(series) else showId(chatId, series)
+    } else key
 
     /**
      * The show this line stands for, as far as the line alone can say: its anchor episode under
@@ -79,6 +83,7 @@ data class WatchLaterRecord(
         miniThumbnail = null,
         date = 0,
         fileName = fileName.ifEmpty { title },
+        identity = identity,
     )
 
     internal fun encode(): String = listOfNotNull(
@@ -90,8 +95,8 @@ data class WatchLaterRecord(
         sizeBytes.toString(),
         durationSec.toString(),
         mimeType.replace(SEP, ' '),
-        // A show's anchor: the line's name says the show, not the message.
-        if (isShow) messageId.toString() else null,
+        // A show's anchor: the line's name says the show, not the message; TorBox anchors carry identity key.
+        if (isShow) (identity?.key ?: messageId.toString()) else null,
     ).joinToString(SEP.toString())
 
     companion object {
@@ -116,6 +121,7 @@ data class WatchLaterRecord(
             durationSec = item.durationSec,
             mimeType = item.mimeType,
             addedAt = addedAt,
+            identity = item.identity,
         )
 
         /**
@@ -134,6 +140,7 @@ data class WatchLaterRecord(
             mimeType = anchor.mimeType,
             addedAt = addedAt,
             series = series.key,
+            identity = anchor.identity,
         )
 
         /**
@@ -142,16 +149,51 @@ data class WatchLaterRecord(
          */
         fun showId(chatId: Long, seriesKey: String): String = "${chatId}_$SHOW_MARK$seriesKey"
 
+        fun torBoxShowId(seriesKey: String): String = "torbox_$SHOW_MARK$seriesKey"
+
         /** Rebuilds a record, or null for a line this build cannot trust. */
         internal fun decode(ids: String, encoded: String?): WatchLaterRecord? {
             if (encoded.isNullOrEmpty()) return null
+            val parts = encoded.split(SEP)
+            if (parts.size < FIELDS) return null
+            if (ids.startsWith("torbox:")) {
+                val parsed = MediaIdentity.parse(ids) as? MediaIdentity.TorBox ?: return null
+                return WatchLaterRecord(
+                    chatId = 0L,
+                    messageId = 0L,
+                    addedAt = parts[0].toLongOrNull() ?: return null,
+                    fileId = parts[1].toIntOrNull() ?: 0,
+                    title = parts[2],
+                    fileName = parts[3],
+                    chatTitle = parts[4],
+                    sizeBytes = parts[5].toLongOrNull() ?: 0L,
+                    durationSec = parts[6].toIntOrNull() ?: 0,
+                    mimeType = parts[7],
+                    identity = parsed,
+                )
+            }
+            if (ids.startsWith("torbox_$SHOW_MARK")) {
+                val series = ids.removePrefix("torbox_$SHOW_MARK").takeIf { it.isNotBlank() } ?: return null
+                val anchorIdentity = parts.getOrNull(FIELDS)?.let { MediaIdentity.parse(it) as? MediaIdentity.TorBox } ?: return null
+                return WatchLaterRecord(
+                    chatId = 0L,
+                    messageId = 0L,
+                    addedAt = parts[0].toLongOrNull() ?: return null,
+                    fileId = parts[1].toIntOrNull() ?: 0,
+                    title = parts[2],
+                    fileName = parts[3],
+                    chatTitle = parts[4],
+                    sizeBytes = parts[5].toLongOrNull() ?: 0L,
+                    durationSec = parts[6].toIntOrNull() ?: 0,
+                    mimeType = parts[7],
+                    series = series,
+                    identity = anchorIdentity,
+                )
+            }
             val at = ids.indexOf('_')
             if (at <= 0) return null
             val chatId = ids.substring(0, at).toLongOrNull() ?: return null
             val rest = ids.substring(at + 1)
-            val parts = encoded.split(SEP)
-            // A later build may append fields; everything up to here still reads the same.
-            if (parts.size < FIELDS) return null
             val series = if (rest.startsWith(SHOW_MARK)) rest.removePrefix(SHOW_MARK).takeIf { it.isNotBlank() } ?: return null else ""
             val messageId = if (series.isNotEmpty()) {
                 parts.getOrNull(FIELDS)?.toLongOrNull() ?: return null

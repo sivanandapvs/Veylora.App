@@ -47,6 +47,8 @@ data class Backup(
     val watchLater: List<WatchLaterRecord> = emptyList(),
     /** Every video's bookmarks, from [BookmarkStore]. */
     val bookmarks: List<Bookmark> = emptyList(),
+    /** The named lists, without their removals: a restore adds and never takes away. */
+    val lists: NamedLists = NamedLists(),
     val version: Int = Backups.VERSION,
 )
 
@@ -78,14 +80,16 @@ data class RestorePlan(
     val watchLaterAdded: Int = 0,
     /** Bookmarks in the backup at a moment this device has none at, in the same video. */
     val bookmarksAdded: Int = 0,
+    /** Named lists and lines of them in the backup that this device lacks. */
+    val listsAdded: Int = 0,
     /** Resume points this device does not have, or has an older one of. */
     val resumeAdded: Int,
     val memoryAdded: Int,
     val searchesAdded: Int,
 ) {
     val nothing: Boolean
-        get() = settingsChanged + favouritesAdded + watchedAdded + watchLaterAdded + bookmarksAdded + resumeAdded + memoryAdded +
-            searchesAdded == 0
+        get() = settingsChanged + favouritesAdded + watchedAdded + watchLaterAdded + bookmarksAdded + listsAdded + resumeAdded +
+            memoryAdded + searchesAdded == 0
 }
 
 /**
@@ -102,10 +106,13 @@ data class RestorePlan(
 object Backups {
 
     /** Raised whenever a file this build writes could not be read by an older one. */
-    const val VERSION = 1
+    const val VERSION = 2
+
+    const val LISTLESS_VERSION = 1
 
     /** The first field of every file, so a random JSON file is told apart from a backup. */
     const val FORMAT = "tmplayer-backup"
+    const val VEYLORA_FORMAT = "veylora-backup"
 
     /** How a stored preference value is typed, so a file cannot write a text where a switch was. */
     enum class Kind { BOOL, LONG, FLOAT, TEXT }
@@ -268,13 +275,14 @@ object Backups {
         resume = resumeOf(settings),
         watched = watchedOf(watched),
         watchLater = watchLaterOf(watched),
-        bookmarks = bookmarks.sortedWith(compareBy({ it.chatId }, { it.messageId }, { it.positionMs })),
+        bookmarks = bookmarks.sortedWith(compareBy({ it.key }, { it.positionMs })),
+        lists = NamedListKeys.read(watched).copy(removed = emptyList()),
     )
 
-    private fun favouritesOf(settings: Map<String, Any>): Set<Long> =
+    internal fun favouritesOf(settings: Map<String, Any>): Set<Long> =
         (settings[FAVOURITES_KEY] as? Set<*>).orEmpty().mapNotNull { it.toString().toLongOrNull() }.toSet()
 
-    private fun resumeOf(settings: Map<String, Any>): List<ResumeRecord> = settings.mapNotNull { (name, value) ->
+    internal fun resumeOf(settings: Map<String, Any>): List<ResumeRecord> = settings.mapNotNull { (name, value) ->
         if (!name.startsWith("resume_")) return@mapNotNull null
         val ids = name.removePrefix("resume_")
         ResumeRecord.decode(
@@ -285,12 +293,12 @@ object Backups {
         )?.copy(localPath = null)
     }.sortedByDescending { it.updatedAt }
 
-    private fun watchedOf(watched: Map<String, Any>): List<WatchedRecord> = watched.mapNotNull { (name, value) ->
+    internal fun watchedOf(watched: Map<String, Any>): List<WatchedRecord> = watched.mapNotNull { (name, value) ->
         if (!name.startsWith(WATCHED_PREFIX)) return@mapNotNull null
         WatchedRecord.decode(name.removePrefix(WATCHED_PREFIX), value as? String)
     }.sortedByDescending { it.watchedAt }
 
-    private fun watchLaterOf(watched: Map<String, Any>): List<WatchLaterRecord> = watched.mapNotNull { (name, value) ->
+    internal fun watchLaterOf(watched: Map<String, Any>): List<WatchLaterRecord> = watched.mapNotNull { (name, value) ->
         if (!name.startsWith(WATCH_LATER_PREFIX)) return@mapNotNull null
         WatchLaterRecord.decode(name.removePrefix(WATCH_LATER_PREFIX), value as? String)
     }.sortedByDescending { it.addedAt }
@@ -311,7 +319,7 @@ object Backups {
     fun encode(backup: Backup): String {
         val root = JSONObject()
         root.put("format", FORMAT)
-        root.put("version", backup.version)
+        root.put("version", if (backup.lists.lists.isEmpty() && backup.lists.entries.isEmpty()) LISTLESS_VERSION else VERSION)
         root.put("createdAt", backup.createdAt)
         root.put("app", backup.appVersion)
         root.put("settings", valuesJson(backup.settings))
@@ -323,6 +331,9 @@ object Backups {
         root.put("watched", JSONArray(backup.watched.map(::watchedJson)))
         root.put("watchLater", JSONArray(backup.watchLater.map(::watchLaterJson)))
         root.put("bookmarks", JSONArray(backup.bookmarks.map(::bookmarkJson)))
+        if (backup.lists.lists.isNotEmpty() || backup.lists.entries.isNotEmpty()) {
+            root.put("lists", NamedListsJson.json(backup.lists, removals = false))
+        }
         return root.toString(2)
     }
 
@@ -340,7 +351,7 @@ object Backups {
         }
     }
 
-    private fun resumeJson(r: ResumeRecord) = JSONObject().apply {
+    internal fun resumeJson(r: ResumeRecord) = JSONObject().apply {
         put("chat", r.chatId)
         put("message", r.messageId)
         put("file", r.fileId)
@@ -355,7 +366,7 @@ object Backups {
         r.identity?.let { put("identity", it.key) }
     }
 
-    private fun watchLaterJson(w: WatchLaterRecord) = JSONObject().apply {
+    internal fun watchLaterJson(w: WatchLaterRecord) = JSONObject().apply {
         put("chat", w.chatId)
         put("message", w.messageId)
         put("file", w.fileId)
@@ -367,6 +378,7 @@ object Backups {
         put("mime", w.mimeType)
         put("addedAt", w.addedAt)
         if (w.isShow) put("series", w.series)
+        w.identity?.let { put("identity", it.key) }
     }
 
     private fun bookmarkJson(b: Bookmark) = JSONObject().apply {
@@ -375,9 +387,10 @@ object Backups {
         put("id", b.id)
         put("positionMs", b.positionMs)
         put("note", b.note)
+        b.identity?.let { put("identity", it.key) }
     }
 
-    private fun watchedJson(w: WatchedRecord) = JSONObject().apply {
+    internal fun watchedJson(w: WatchedRecord) = JSONObject().apply {
         put("chat", w.chatId)
         put("message", w.messageId)
         put("file", w.fileId)
@@ -387,6 +400,7 @@ object Backups {
         put("durationSec", w.durationSec)
         put("watchedAt", w.watchedAt)
         put("manual", w.manual)
+        w.identity?.let { put("identity", it.key) }
     }
 
     // ---- reading ----------------------------------------------------------------------------
@@ -401,7 +415,8 @@ object Backups {
         } catch (_: JSONException) {
             return BackupRead.NotABackup
         }
-        if (root.optString("format") != FORMAT) return BackupRead.NotABackup
+        val fmt = root.optString("format")
+        if (fmt != FORMAT && fmt != VEYLORA_FORMAT) return BackupRead.NotABackup
         val version = root.optInt("version", 0)
         if (version < 1) return BackupRead.NotABackup
         if (version > VERSION) return BackupRead.TooNew(version)
@@ -427,7 +442,8 @@ object Backups {
                 watched = objects(root.optJSONArray("watched")).mapNotNull(::watchedOf),
                 watchLater = objects(root.optJSONArray("watchLater")).mapNotNull(::watchLaterOf),
                 bookmarks = objects(root.optJSONArray("bookmarks")).mapNotNull(::bookmarkOf),
-                version = version,
+                lists = NamedListsJson.of(root.optJSONObject("lists"), removals = false),
+                version = VERSION,
             ),
         )
     }
@@ -447,7 +463,7 @@ object Backups {
         }
     }
 
-    private fun objects(array: JSONArray?): List<JSONObject> =
+    internal fun objects(array: JSONArray?): List<JSONObject> =
         if (array == null) emptyList() else (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 
     private fun strings(array: JSONArray?): List<String> =
@@ -458,8 +474,7 @@ object Backups {
 
     private fun JSONObject.longOrNull(name: String): Long? = (opt(name) as? Number)?.toLong()
 
-    /** Through [ResumeRecord.decode]'s own checks, so the file can hold nothing the store would not. */
-    private fun resumeOf(json: JSONObject): ResumeRecord? {
+    internal fun resumeOf(json: JSONObject): ResumeRecord? {
         val chatId = json.longOrNull("chat") ?: return null
         val messageId = json.longOrNull("message") ?: return null
         val identityKey = json.optString("identity").takeIf { it.isNotBlank() }
@@ -480,39 +495,57 @@ object Backups {
         )
     }
 
-    private fun watchLaterOf(json: JSONObject): WatchLaterRecord? = WatchLaterRecord(
-        chatId = json.longOrNull("chat") ?: return null,
-        messageId = json.longOrNull("message") ?: return null,
-        fileId = json.longOrNull("file")?.toInt() ?: 0,
-        title = json.optString("title"),
-        fileName = json.optString("fileName"),
-        chatTitle = json.optString("chatTitle"),
-        sizeBytes = json.longOrNull("size") ?: 0L,
-        durationSec = json.longOrNull("durationSec")?.toInt() ?: 0,
-        mimeType = json.optString("mime"),
-        addedAt = json.longOrNull("addedAt") ?: return null,
-        series = json.optString("series").trim(),
-    )
+    internal fun watchLaterOf(json: JSONObject): WatchLaterRecord? {
+        val identity = json.optString("identity").takeIf { it.isNotBlank() }?.let(MediaIdentity::parse) as? MediaIdentity.TorBox
+        val chat = if (identity != null) 0L else json.longOrNull("chat") ?: return null
+        val msg = if (identity != null) 0L else json.longOrNull("message") ?: return null
+        return WatchLaterRecord(
+            chatId = chat,
+            messageId = msg,
+            fileId = json.longOrNull("file")?.toInt() ?: 0,
+            title = json.optString("title"),
+            fileName = json.optString("fileName"),
+            chatTitle = json.optString("chatTitle"),
+            sizeBytes = json.longOrNull("size") ?: 0L,
+            durationSec = json.longOrNull("durationSec")?.toInt() ?: 0,
+            mimeType = json.optString("mime"),
+            addedAt = json.longOrNull("addedAt") ?: return null,
+            series = json.optString("series").trim(),
+            identity = identity,
+        )
+    }
 
-    private fun bookmarkOf(json: JSONObject): Bookmark? = Bookmark(
-        chatId = json.longOrNull("chat") ?: return null,
-        messageId = json.longOrNull("message") ?: return null,
-        id = json.longOrNull("id") ?: 0L,
-        positionMs = json.longOrNull("positionMs")?.takeIf { it >= 0 } ?: return null,
-        note = BookmarkStore.cleanNote(json.optString("note")),
-    )
+    private fun bookmarkOf(json: JSONObject): Bookmark? {
+        val identity = json.optString("identity").takeIf { it.isNotBlank() }?.let(MediaIdentity::parse) as? MediaIdentity.TorBox
+        val chat = if (identity != null) 0L else json.longOrNull("chat") ?: return null
+        val msg = if (identity != null) 0L else json.longOrNull("message") ?: return null
+        return Bookmark(
+            chatId = chat,
+            messageId = msg,
+            id = json.longOrNull("id") ?: 0L,
+            positionMs = json.longOrNull("positionMs")?.takeIf { it >= 0 } ?: return null,
+            note = BookmarkStore.cleanNote(json.optString("note")),
+            identity = identity,
+        )
+    }
 
-    private fun watchedOf(json: JSONObject): WatchedRecord? = WatchedRecord(
-        chatId = json.longOrNull("chat") ?: return null,
-        messageId = json.longOrNull("message") ?: return null,
-        fileId = json.longOrNull("file")?.toInt() ?: 0,
-        title = json.optString("title"),
-        chatTitle = json.optString("chatTitle"),
-        sizeBytes = json.longOrNull("size") ?: 0L,
-        durationSec = json.longOrNull("durationSec")?.toInt() ?: 0,
-        watchedAt = json.longOrNull("watchedAt") ?: return null,
-        manual = json.optBoolean("manual", false),
-    )
+    internal fun watchedOf(json: JSONObject): WatchedRecord? {
+        val identity = json.optString("identity").takeIf { it.isNotBlank() }?.let(MediaIdentity::parse) as? MediaIdentity.TorBox
+        val chat = if (identity != null) 0L else json.longOrNull("chat") ?: return null
+        val msg = if (identity != null) 0L else json.longOrNull("message") ?: return null
+        return WatchedRecord(
+            chatId = chat,
+            messageId = msg,
+            fileId = json.longOrNull("file")?.toInt() ?: 0,
+            title = json.optString("title"),
+            chatTitle = json.optString("chatTitle"),
+            sizeBytes = json.longOrNull("size") ?: 0L,
+            durationSec = json.longOrNull("durationSec")?.toInt() ?: 0,
+            watchedAt = json.longOrNull("watchedAt") ?: return null,
+            manual = json.optBoolean("manual", false),
+            identity = identity,
+        )
+    }
 
     // ---- merging ----------------------------------------------------------------------------
 
@@ -539,6 +572,7 @@ object Backups {
             watchedAdded = backup.watched.count { "$WATCHED_PREFIX${it.key}" !in watched },
             watchLaterAdded = backup.watchLater.count { "$WATCH_LATER_PREFIX${it.id}" !in watched },
             bookmarksAdded = bookmarksToAdd(bookmarks, backup).size,
+            listsAdded = listsAdded(NamedListKeys.read(watched), backup.lists),
             resumeAdded = writes.keys.count { it.startsWith("resume_") },
             memoryAdded = writes.keys.count { memoryKind(it) != null },
             searchesAdded = searchesAfter.count { found -> searchesBefore.none { it.equals(found, ignoreCase = true) } },
@@ -569,7 +603,7 @@ object Backups {
         }
 
         for (record in backup.resume) {
-            val ids = SettingsStore.progressKey(record.chatId, record.messageId)
+            val ids = record.progressKey
             val mine = (device["meta_$ids"] as? String)?.let(ResumeRecord::updatedAtOf)
             if ("resume_$ids" in device && mine != null && mine >= record.updatedAt) continue
             put("resume_$ids", record.positionMs)
@@ -610,6 +644,12 @@ object Backups {
             val mine = WatchLaterRecord.decode(record.id, device[name] as? String)
             if (mine == null || record.addedAt > mine.addedAt) put(name, record.encode())
         }
+    }
+
+    fun listsAdded(device: NamedLists, backup: NamedLists): Int {
+        val lists = device.lists.mapTo(HashSet()) { it.id }
+        val lines = device.entries.mapTo(HashSet()) { it.listId to it.id }
+        return backup.lists.count { it.id !in lists } + backup.entries.count { (it.listId to it.id) !in lines }
     }
 
     /**

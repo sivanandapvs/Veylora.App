@@ -195,9 +195,10 @@ class BackupTest {
 
     @Test
     fun `a file from a newer TMPlayer is refused politely`() {
-        val newer = Backups.encode(backup()).replace("\"version\": 1", "\"version\": 2")
+        val past = Backups.VERSION + 1
+        val newer = Backups.encode(backup()).replace(Regex("\"version\": \\d+"), "\"version\": $past")
         val read = Backups.decode(newer)
-        assertEquals(BackupRead.TooNew(2), read)
+        assertEquals(BackupRead.TooNew(past), read)
         assertEquals(com.tmplayer.i18n.L.backupTooNew, BackupWords.refusal(read))
     }
 
@@ -311,6 +312,43 @@ class BackupTest {
         val plan = Backups.plan(backup(settings = mapOf("autoplay_next" to true)), mapOf("autoplay_next" to true), emptyMap(), MetaSettings())
         assertTrue(plan.nothing)
         assertEquals(com.tmplayer.i18n.L.backupRestoreNothing, BackupWords.restoreMessage(plan.copy(backup = plan.backup.copy(createdAt = 0))))
+    }
+
+    @Test
+    fun `torbox resume, watched, watch later and bookmarks survive backup and restore with torbox identities`() = runBlocking {
+        val tbIdentity = MediaIdentity.TorBox(com.tmplayer.torbox.TorBoxSource.Torrents, transferId = 77L, fileId = 9L)
+        val tbResume = ResumeRecord(
+            chatId = 0L, messageId = 0L, fileId = 0, title = "TorBox Movie", chatTitle = "TorBox",
+            sizeBytes = 5_000_000L, durationSec = 5400, positionMs = 3_930_000L, durationMs = 5_400_000L,
+            updatedAt = 900L, identity = tbIdentity,
+        )
+        val old = Device("tb-old")
+        old.settings.saveResumePosition(
+            tbIdentity.key,
+            3_930_000L,
+            5_400_000L,
+            ResumeRecord.encode(0, "TorBox Movie", "TorBox", 5_000_000L, 5400, 900L),
+        )
+        old.watched.watchLater.add(
+            WatchLaterRecord(0L, 0L, 0, "TorBox Later", "tb.mkv", "TorBox", 4_000L, 1200, "video/mp4", 600L, identity = tbIdentity),
+        )
+        old.bookmarks.add(tbIdentity.key, 90_000L, "Climax", now = 700L)
+
+        val text = old.service().export()
+        val fresh = Device("tb-fresh")
+        val read = fresh.service().read(text) as BackupRead.Ok
+        fresh.service().restore(read.backup)
+
+        val restoredResume = fresh.settings.resumeRecord(tbIdentity.key)!!
+        assertEquals(tbIdentity, restoredResume.identity)
+        assertEquals(0L, restoredResume.chatId)
+        assertEquals(0L, restoredResume.messageId)
+        assertEquals(0, restoredResume.fileId)
+        assertEquals(3_930_000L, restoredResume.positionMs)
+        assertEquals(listOf("Climax"), fresh.bookmarks.bookmarksNow(tbIdentity.key).map { it.note })
+        assertEquals(1, fresh.watched.watchLater.items.first().size)
+        assertEquals(tbIdentity, fresh.watched.watchLater.items.first().single().identity)
+        assertEquals(tbResume.progressKey, restoredResume.progressKey)
     }
 
     @Test

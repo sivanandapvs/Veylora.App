@@ -23,7 +23,9 @@ class BackupCoverageTest {
     private val leftBehind = setOf(
         // The account and cold start snapshots, and the device's own bookkeeping.
         "account_snapshot", "chat_snapshot", "last_chat", "last_seen_version", "language_announced",
-        "downloads_migrated", "download_queue", "developer_options",
+        "downloads_migrated", "download_queue", "download_queue_db", "developer_options",
+        // Keep my place on all my devices: card seen and write timestamp.
+        "keep_place_card_seen", "keep_place_wrote_at",
         // Locks: a PIN's hash has no place in a mailed file, and a restore never undoes a lock.
         "app_lock_on_open", "app_pin", "app_pin_failures", "app_pin_wait_left_ms", "app_pin_wait_stamp",
         "kids_chats", "kids_lock",
@@ -54,9 +56,11 @@ class BackupCoverageTest {
         // What the CP76 notifications already said and where each chat check got to: this
         // device's, started afresh on another.
         "episode_alert_seen", "episode_alert_told", "low_storage_alert", "piece_gaps", "update_alerted_version",
-        // Resume across devices: which Saved Messages message, and what this device last wrote to
-        // it. Found again by its tag on a restored device.
-        "resume_sync_message", "resume_sync_keys",
+        // Resume across devices: which Saved Messages message/file, base keys, account stamp, channel choice & status.
+        "resume_sync_message", "resume_sync_keys", "resume_sync_file", "resume_sync_favourites",
+        "resume_sync_at", "resume_sync_account", "resume_sync_sent_at", "resume_sync_status",
+        "sync_channel", "sync_channel_title", "sync_channel_account", "sync_channel_block",
+        "sync_file_chat", "sync_sent_chat", "sync_old_copy",
         // Which kinds of picture this device kept up with in software, and whose "may stutter"
         // question was turned off (HX2): about this device's CPU and decoders, not another's.
         "decode_memory", "heavy_ask_skip",

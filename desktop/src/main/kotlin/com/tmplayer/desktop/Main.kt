@@ -124,7 +124,21 @@ fun main(args: Array<String>) {
         // the first of the process, about a tenth of a second of class loading and disk that the
         // database no longer waits behind. A failure in it is caught and shown at sign in, and
         // [DesktopCrashReports.watch] above already writes down anything uncaught.
+        com.tmplayer.data.Accounts.open(java.io.File(DesktopPaths.dataDir, "accounts"))
         Td.start(DesktopPaths, desktopDeviceInfo(), desktopCredentials())
+        DesktopServices.settings
+        DesktopServices.watched
+        DesktopServices.bookmarks
+        com.tmplayer.data.Accounts.storesRegistered()
+        com.tmplayer.data.ProfileUnlock.install()
+        com.tmplayer.data.ResumeSync.install(
+            watched = DesktopServices.watched,
+            connectivity = DesktopConnectivity,
+            television = com.tmplayer.desktop.ui.BigScreen.on,
+            appVersion = BuildInfo.VERSION,
+            bookmarks = DesktopServices.bookmarks,
+            lowEnd = false,
+        )
         // The crash reports switch next, so whatever fails from here on can be reported, and a
         // crash left from the last run is sent or asked about before anything else is built.
         DesktopCrashReports.launch(DesktopServices.settings)

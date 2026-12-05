@@ -1825,20 +1825,31 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 val key = withContext(Dispatchers.IO) {
                     com.tmplayer.torbox.TorBoxCredentials(this@PlayerActivity).read()
                 } ?: throw com.tmplayer.torbox.TorBoxFailure("auth")
+                val here = currentItem()
+                itemScope.launch {
+                    onWatchedList = runCatching { watchedStore.isWatchedKey(here.progressKey) }.getOrDefault(false)
+                }
+                itemScope.launch {
+                    runCatching { bookmarkStore.bookmarks(here.progressKey).collect { bookmarkList.value = it } }
+                }
                 // Separate per account and file. Neither the API key nor a signed URL is persisted here.
                 cloudResumeKey = java.security.MessageDigest.getInstance("SHA-256")
                     .digest("$key:${cloudSource.path}:$cloudTorrentId:$cloudFileId".toByteArray())
                     .joinToString("") { "%02x".format(it) }
-                if (!keepPosition) resumeMs = withContext(Dispatchers.IO) {
-                    getSharedPreferences("torbox-resume", Context.MODE_PRIVATE).getLong(cloudResumeKey, 0L).coerceAtLeast(0)
+                if (!keepPosition) {
+                    val stored = runCatching { settings.resumeStartFor(here) }.getOrDefault(0L)
+                    resumeMs = if (stored > 0L) stored else withContext(Dispatchers.IO) {
+                        getSharedPreferences("torbox-resume", Context.MODE_PRIVATE).getLong(cloudResumeKey, 0L).coerceAtLeast(0)
+                    }
                 }
+                val resumed = if (resumeMs > 0L) runCatching { settings.resumeRecord(here.progressKey)?.state }.getOrNull() else null
                 cloudUrl = withContext(Dispatchers.Default) {
                     com.tmplayer.torbox.TorBoxApi(com.tmplayer.online.UrlConnectionTransport)
                         .stream(key, cloudTorrentId, cloudFileId, cloudSource)
                 }
                 videoScale = VideoScale.remembered(settings.videoScaleNow())
                 val prefs = settings.trackPreferencesNow()
-                trackPlan = TrackRules.plan(null, TrackChoice(), prefs, Translator.messages.tag)
+                trackPlan = TrackRules.plan(resumed, TrackChoice(), prefs, Translator.messages.tag)
                 settingsSubtitlesPending = trackPlan.subtitleSource == TrackSource.Settings
                 downmixChoice = settings.downmixChoiceNow()
                 evenVolumeOn = settings.evenVolumeNow()
@@ -1846,6 +1857,18 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 subtitleStyle = settings.subtitleStyleNow()
                 applySubtitleStyle()
                 startPlayback(null)
+                if (!keepPosition) {
+                    val local = resumeMs
+                    itemScope.launch {
+                        com.tmplayer.data.ResumeSync.pullFor(settings)
+                        val synced = runCatching { settings.resumeStartFor(here) }.getOrDefault(0L)
+                        if (synced > 0L && kotlin.math.abs(synced - local) > RESUME_SYNC_SLACK_MS && !movedSinceResume(local)) {
+                            player?.seekTo(synced)
+                            resumeMs = synced
+                            showResumeFrom(synced)
+                        }
+                    }
+                }
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
@@ -2750,21 +2773,32 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         return com.tmplayer.data.TelegramQualities.lighter(now)
     }
 
+    private fun isTorBox(): Boolean = cloudTorrentId >= 0 && cloudFileId >= 0
+
+    private fun isTrackable(): Boolean = hasMessage() || isTorBox()
+
+    private fun activeIdentity(): com.tmplayer.data.MediaIdentity = if (isTorBox()) {
+        com.tmplayer.data.MediaIdentity.TorBox(cloudSource, cloudTorrentId, cloudFileId)
+    } else {
+        com.tmplayer.data.MediaIdentity.Telegram(chatId, messageId)
+    }
+
     /** The video playing, as the chat lists it, for the series view's grouping. */
     private fun currentItem(): MediaItem = MediaItem(
-        chatId = chatId,
-        messageId = messageId,
-        fileId = uploadId(),
+        chatId = if (isTorBox()) 0L else chatId,
+        messageId = if (isTorBox()) 0L else messageId,
+        fileId = if (isTorBox()) 0 else uploadId(),
         title = mediaTitle,
-        sizeBytes = uploadSize(),
+        sizeBytes = if (isTorBox()) fileSizeBytes else uploadSize(),
         durationSec = durationSec,
         mimeType = mediaMime,
         thumbnailFileId = 0,
         miniThumbnail = null,
         date = 0,
-        fileName = mediaFileName,
+        fileName = mediaFileName.ifBlank { mediaTitle },
         caption = mediaCaption,
         topicId = mediaTopicId,
+        identity = activeIdentity(),
     )
 
     /**
@@ -5348,9 +5382,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
 
     /** This video, as the cache and the shelf want to see it. */
     private fun mediaItemForCache(): MediaItem = MediaItem(
-        chatId = chatId,
-        messageId = messageId,
-        fileId = fileId,
+        chatId = if (isTorBox()) 0L else chatId,
+        messageId = if (isTorBox()) 0L else messageId,
+        fileId = if (isTorBox()) 0 else fileId,
         title = mediaTitle,
         sizeBytes = fileSizeBytes,
         durationSec = durationSec,
@@ -5358,7 +5392,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         thumbnailFileId = 0,
         miniThumbnail = null,
         date = 0,
-        fileName = mediaTitle,
+        fileName = mediaFileName.ifBlank { mediaTitle },
+        caption = mediaCaption,
+        identity = activeIdentity(),
     )
 
     /**
@@ -6494,9 +6530,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             pictureInPicture = hasPictureInPicture(),
             openInAnotherApp = canOpenInAnotherApp(),
             saveToDownloads = canSaveToDownloads(),
-            markWatched = hasMessage(),
+            markWatched = isTrackable(),
             paused = isPaused(),
-            bookmarks = hasMessage(),
+            bookmarks = isTrackable(),
             chapters = chapters.isNotEmpty(),
             // Only once the chat is known to allow saving: a protected chat's frames stay in it.
             saveFrame = savable == true,
@@ -6510,10 +6546,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         override fun tvEntries() = PlayerMenu.tvEntries(
             pictureInPicture = hasPictureInPicture(),
             saveToDownloads = canSaveToDownloads(),
-            markWatched = hasMessage(),
+            markWatched = isTrackable(),
             openInAnotherApp = canOpenInAnotherApp(),
             paused = isPaused(),
-            bookmarks = hasMessage(),
+            bookmarks = isTrackable(),
             chapters = chapters.isNotEmpty(),
             stereo = stereoOffered(),
             pictureShape = stereoOffered(),
@@ -6826,11 +6862,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
      * the keyboard, and says where a note can be added; the phone calls it from the note sheet.
      */
     private fun addBookmark(positionMs: Long, note: String) {
-        if (!hasMessage()) return
+        if (!isTrackable()) return
         val store = bookmarkStore
-        val chat = chatId
-        val message = messageId
-        App.backgroundScope.launch { runCatching { store.add(chat, message, positionMs, note) } }
+        val key = currentItem().progressKey
+        App.backgroundScope.launch { runCatching { store.add(key, positionMs, note) } }
         val at = Translator.messages.formatter.clock(positionMs)
         showGestureFeedback(if (FormFactor.isTv(this) && note.isEmpty()) L.playerBookmarkSavedTv(at) else L.playerBookmarkSaved(at))
     }
@@ -6842,11 +6877,11 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         add = ::addBookmark,
         rename = { mark, note ->
             val store = bookmarkStore
-            App.backgroundScope.launch { runCatching { store.rename(mark.chatId, mark.messageId, mark.id, note) } }
+            App.backgroundScope.launch { runCatching { store.rename(mark.key, mark.id, note) } }
         },
         delete = { mark ->
             val store = bookmarkStore
-            App.backgroundScope.launch { runCatching { store.delete(mark.chatId, mark.messageId, mark.id) } }
+            App.backgroundScope.launch { runCatching { store.delete(mark.key, mark.id) } }
             showGestureFeedback(L.playerBookmarkDeleted)
         },
         jump = { mark ->
@@ -9008,17 +9043,43 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     /** Writes the place; returns the write, for a caller that must wait for it ([saveBeforeInstall]). */
     private fun saveResumePosition(leaving: Boolean = false): Job? {
         if (cloudTorrentId >= 0) {
+            if (savedForHandOver) return null
             val exo = player ?: return null
-            val key = cloudResumeKey ?: return null
+            val key = cloudResumeKey
+            val here = currentItem()
             val position = exo.currentPosition.coerceAtLeast(0)
             val duration = exo.duration
+            val watched = ResumeRules.watched(position, duration) && !piecesIncomplete
+            val forget = watched || markedWatchedHere
+            val description = ResumeRecord.encode(
+                fileId = 0,
+                title = mediaTitle,
+                chatTitle = chatTitle.ifBlank { cloudSource.name },
+                sizeBytes = fileSizeBytes,
+                durationSec = durationSec.takeIf { it > 0 } ?: (duration / 1_000).toInt().coerceAtLeast(0),
+                updatedAt = System.currentTimeMillis(),
+                state = resumeTracks?.copy(speed = playbackSpeed) ?: resumeState(exo),
+                fileName = mediaFileName.ifBlank { mediaTitle },
+                caption = mediaCaption,
+            )
+            if (watched && leaving && !watchedHere) {
+                watchedHere = true
+                recordFinished()
+            }
+            val store = settings
             return App.backgroundScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val prefs = getSharedPreferences("torbox-resume", Context.MODE_PRIVATE)
-                    val editor = prefs.edit()
-                    if (prefs.all.size >= 500 && !prefs.contains(key)) prefs.all.keys.take(100).forEach(editor::remove)
-                    if (ResumeRules.watched(position, duration)) editor.remove(key) else editor.putLong(key, position)
-                    editor.commit()
+                    if (forget) store.clearResumePosition(here.progressKey, here)
+                    else store.saveResumePosition(here.progressKey, position, duration, description)
+                }
+                if (key != null) {
+                    runCatching {
+                        val prefs = getSharedPreferences("torbox-resume", Context.MODE_PRIVATE)
+                        val editor = prefs.edit()
+                        if (prefs.all.size >= 500 && !prefs.contains(key)) prefs.all.keys.take(100).forEach(editor::remove)
+                        if (forget) editor.remove(key) else editor.putLong(key, position)
+                        editor.commit()
+                    }
                 }
             }
         }
@@ -9119,7 +9180,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
      * Back straight away.
      */
     private fun recordFinished() {
-        if (!hasMessage()) return
+        if (!isTrackable()) return
         onWatchedList = true
         val record = watchedRecord(manual = false)
         val store = watchedStore
@@ -9128,14 +9189,13 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
 
     /** The menus' "Mark as watched" and "Mark as unwatched". */
     private fun toggleWatched() {
-        if (!hasMessage()) return
+        if (!isTrackable()) return
         val store = watchedStore
-        val chat = chatId
-        val message = messageId
+        val here = currentItem()
         if (onWatchedList) {
             onWatchedList = false
             markedWatchedHere = false
-            App.backgroundScope.launch { runCatching { store.markUnwatched(chat, message) } }
+            App.backgroundScope.launch { runCatching { store.markUnwatchedKey(here.progressKey) } }
             showGestureFeedback(L.playerMarkedUnwatched)
         } else {
             onWatchedList = true
@@ -9144,7 +9204,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             App.backgroundScope.launch {
                 runCatching {
                     store.markWatched(record)
-                    settings.clearResumePosition(chat, message, currentItem())
+                    settings.clearResumePosition(here.progressKey, here)
                 }
             }
             showGestureFeedback(L.playerMarkedWatched)

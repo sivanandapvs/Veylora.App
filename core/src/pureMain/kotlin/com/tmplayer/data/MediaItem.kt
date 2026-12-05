@@ -281,7 +281,7 @@ data class MediaItem(
         }
 
     /** [ProgressKeys.of] for this video, the key its place and its Watched mark are stored under. */
-    internal val progressKey: String
+    val progressKey: String
         get() = progressKeyRead ?: (identity?.key ?: ProgressKeys.of(chatId, messageId)).also { progressKeyRead = it }
 
     /**

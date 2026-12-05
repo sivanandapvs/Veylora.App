@@ -2,14 +2,17 @@ package com.tmplayer.data
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.emptyPreferences
 import com.tmplayer.platform.Logger
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEmpty
+import okio.FileSystem
 import okio.Path.Companion.toPath
 import java.io.File
 import java.io.IOException
@@ -20,14 +23,21 @@ import java.io.IOException
  * instead of throwing on every read, which on Android was a crash at every launch; and a disk that
  * cannot be read or written is logged and passed over rather than ending whatever asked. A write
  * that failed leaves the setting as it was, which is what the screen goes on showing.
+ *
+ * Uses [OkioStorage] explicitly so atomic moves overwrite existing files reliably on Windows as
+ * well as Android and POSIX systems.
  */
 internal fun openSafeDataStore(file: File): DataStore<Preferences> = SafeDataStore(
-    PreferenceDataStoreFactory.createWithPath(
+    PreferenceDataStoreFactory.create(
+        storage = OkioStorage(
+            fileSystem = FileSystem.SYSTEM,
+            serializer = PreferencesSerializer,
+            producePath = { file.absolutePath.toPath() },
+        ),
         corruptionHandler = ReplaceFileCorruptionHandler { error ->
             Logger.w(TAG, "${file.name} could not be read, so it starts again empty", error)
             emptyPreferences()
         },
-        produceFile = { file.absolutePath.toPath() },
     ),
 )
 

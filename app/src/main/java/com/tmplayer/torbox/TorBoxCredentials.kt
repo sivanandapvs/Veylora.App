@@ -25,13 +25,26 @@ class TorBoxCredentials(context: Context) : TorBoxVault {
     private val file = AtomicFile(File(directory, "torbox-credential"))
 
     override fun read(): String? = synchronized(LOCK) {
-        if (!file.baseFile.exists()) return@synchronized null
-        val bytes = file.openRead().use { it.readNBytesCompat(2048) }
-        if (bytes.size !in 29..2048) throw TorBoxFailure("storage")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-        String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
-            .takeIf(TorBoxApi::validKey) ?: throw TorBoxFailure("storage")
+        if (!file.baseFile.exists()) {
+            TorBoxConnection.setConnected(false)
+            return@synchronized null
+        }
+        try {
+            val bytes = file.openRead().use { it.readNBytesCompat(2048) }
+            if (bytes.size !in 29..2048) throw TorBoxFailure("storage")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+            val decoded = String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
+                .takeIf(TorBoxApi::validKey) ?: throw TorBoxFailure("storage")
+            TorBoxConnection.setConnected(true)
+            decoded
+        } catch (failure: TorBoxFailure) {
+            TorBoxConnection.setConnected(false)
+            throw failure
+        } catch (failure: Exception) {
+            TorBoxConnection.setConnected(false)
+            throw failure
+        }
     }
 
     override fun write(key: String): Unit = synchronized(LOCK) {
@@ -42,6 +55,7 @@ class TorBoxCredentials(context: Context) : TorBoxVault {
         val output = file.startWrite()
         try { output.write(bytes); file.finishWrite(output) }
         catch (failure: Exception) { file.failWrite(output); throw TorBoxFailure("storage") }
+        TorBoxConnection.setConnected(true)
     }
 
     override fun clear(): Unit = synchronized(LOCK) {
@@ -49,6 +63,7 @@ class TorBoxCredentials(context: Context) : TorBoxVault {
         file.delete()
         if (file.baseFile.exists()) throw TorBoxFailure("storage")
         // Once ciphertext is removed the account is disconnected, even if the Keystore is unavailable.
+        TorBoxConnection.setConnected(false)
         runCatching {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (store.containsAlias(ALIAS)) store.deleteEntry(ALIAS)

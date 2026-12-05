@@ -512,7 +512,7 @@ private fun cancelRow(s: Messages, entry: OfflineDownloads.Progress, run: () -> 
     val base = detailRow(DetailAction.CancelDownload, s, null, "", run)
     return base.copy(
         label = when (entry.stage) {
-            OfflineDownloads.Stage.Queued -> s.gridCancelQueued
+            OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> s.gridCancelQueued
             OfflineDownloads.Stage.Paused -> s.gridCancelPaused
             OfflineDownloads.Stage.Failed -> s.gridCancelFailed
             OfflineDownloads.Stage.Offline -> s.gridCancelOffline
@@ -521,7 +521,7 @@ private fun cancelRow(s: Messages, entry: OfflineDownloads.Progress, run: () -> 
             OfflineDownloads.Stage.Running -> s.gridCancelRunning
         },
         detail = when (entry.stage) {
-            OfflineDownloads.Stage.Queued -> s.gridQueuedDetail
+            OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> s.gridQueuedDetail
             OfflineDownloads.Stage.Offline -> s.gridOfflineDetail
             OfflineDownloads.Stage.NoWifi -> s.gridNoWifiDetail
             else -> entry.fraction?.let { s.gridProgressKept(s.formatter.percent(it.toDouble())) }

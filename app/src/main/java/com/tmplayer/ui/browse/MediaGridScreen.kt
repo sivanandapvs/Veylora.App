@@ -2571,7 +2571,7 @@ private fun MediaArt(
                 when (waiting.stage) {
                     OfflineDownloads.Stage.Running ->
                         waiting.fraction?.let { s.formatter.percent(it.toDouble()) } ?: s.gridStageDownloading
-                    OfflineDownloads.Stage.Queued -> s.gridStageQueued
+                    OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> s.gridStageQueued
                     OfflineDownloads.Stage.Paused -> s.gridStagePaused
                     OfflineDownloads.Stage.Offline -> s.gridStageWaiting
                     OfflineDownloads.Stage.NoWifi -> s.gridStageNoWifi

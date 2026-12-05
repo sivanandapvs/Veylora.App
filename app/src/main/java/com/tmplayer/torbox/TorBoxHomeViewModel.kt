@@ -45,10 +45,12 @@ class TorBoxHomeViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val key = withContext(Dispatchers.IO) { runCatching { vault.read() }.getOrNull() }
                 if (key == null) {
+                    TorBoxConnection.setConnected(false)
                     knownCredential = null
                     mutableItems.value = emptyList()
                     return@launch
                 }
+                TorBoxConnection.setConnected(true)
                 // Keep only a one-way fingerprint in memory; never put the API key in state or logs.
                 val fingerprint = withContext(Dispatchers.Default) {
                     java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())

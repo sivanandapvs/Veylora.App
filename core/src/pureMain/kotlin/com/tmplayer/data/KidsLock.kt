@@ -25,15 +25,16 @@ object KidsLock {
     /** Whether a chat may be shown under [allowed] (null: the lock is off). */
     fun allows(allowed: Set<Long>?, chatId: Long): Boolean = allowed == null || chatId in allowed
 
-    /** [items] without those from chats the lock leaves out, in their order. */
-    fun <T> filter(items: List<T>, allowed: Set<Long>?, chatId: (T) -> Long): List<T> =
-        if (allowed == null) items else items.filter { chatId(it) in allowed }
+    /** [items] without those from chats the lock leaves out, in their order. Null chat id is exempt (non-Telegram providers). */
+    fun <T> filter(items: List<T>, allowed: Set<Long>?, chatId: (T) -> Long?): List<T> =
+        if (allowed == null) items else items.filter { chatId(it)?.let { id -> id in allowed } ?: true }
 
     /** The chat list itself. */
     fun chats(chats: List<ChatSummary>, allowed: Set<Long>?): List<ChatSummary> = filter(chats, allowed) { it.id }
 
     /** Videos, wherever they came from: Home's rows, search across chats. */
-    fun media(items: List<MediaItem>, allowed: Set<Long>?): List<MediaItem> = filter(items, allowed) { it.chatId }
+    fun media(items: List<MediaItem>, allowed: Set<Long>?): List<MediaItem> =
+        filter(items, allowed) { if (it.identity is MediaIdentity.TorBox) null else it.chatId }
 
     /**
      * The starred chats the lock lets through: what the Favourites tab lists, so its badge, its
@@ -44,7 +45,8 @@ object KidsLock {
         if (allowed == null) favourites else favourites.filterTo(LinkedHashSet()) { it in allowed }
 
     /** Continue watching, downloads and the other records of a video. */
-    fun records(records: List<ResumeRecord>, allowed: Set<Long>?): List<ResumeRecord> = filter(records, allowed) { it.chatId }
+    fun records(records: List<ResumeRecord>, allowed: Set<Long>?): List<ResumeRecord> =
+        filter(records, allowed) { if (it.identity is MediaIdentity.TorBox) null else it.chatId }
 
     /**
      * Whether the lock is in force, from what is stored: switched on, and with a PIN to guard it.

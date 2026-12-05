@@ -936,7 +936,7 @@ class DownloadService : Service() {
                     },
                     Translator.messages.formatter.eta(row.remainingSeconds).ifEmpty { null },
                 ).joinToString(DOT)
-                OfflineDownloads.Stage.Queued -> {
+                OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> {
                     val place = queued.indexOfFirst { it.fileId == row.fileId }
                     if (place <= 0) L.downloadsNextInQueue else L.downloadsPlaceInQueue(place = place + 1)
                 }

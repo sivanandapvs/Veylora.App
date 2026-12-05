@@ -304,7 +304,14 @@ internal fun MouseRows(state: ShellState) {
 }
 
 /** A clear waiting on its yes: what the prompt says, and what happens on Clear. */
-private class Confirm(val title: String, val message: String, val detail: String?, val action: () -> Unit)
+private class Confirm(
+    val title: String,
+    val message: String,
+    val detail: String?,
+    val confirmLabel: String? = null,
+    val destructive: Boolean = false,
+    val action: () -> Unit,
+)
 
 /**
  * Library: which videos show, what opens on launch, the lists and Posters and details, under the
@@ -321,7 +328,6 @@ internal fun LibraryRows(state: ShellState, chatList: List<com.tmplayer.data.Cha
     val openLast by settings.openLastChat.collectAsState(initial = false)
     val lastChatId by settings.lastChatId.collectAsState(initial = 0L)
     val rememberSearches by settings.rememberSearches.collectAsState(initial = true)
-    val resumeSync by settings.resumeSync.collectAsState(initial = false)
     val newVideoAlerts by settings.newVideoAlerts.collectAsState(initial = false)
     val history by settings.continueWatching.collectAsState(initial = emptyList())
     // Only those the kids lock shows, as the Favourites section counts them.
@@ -395,19 +401,6 @@ internal fun LibraryRows(state: ShellState, chatList: List<com.tmplayer.data.Cha
         rememberSearches,
         icon = TmIcons.Search,
     ) { on -> scope.launch { settings.setRememberSearches(on) } }
-    // Resume across devices: opt in, the row saying what it writes and where (ResumeSync).
-    Toggle(
-        s.settingsResumeSync,
-        if (resumeSync) s.settingsResumeSyncOn else s.settingsResumeSyncOff,
-        resumeSync,
-        icon = TmIcons.History,
-    ) { on ->
-        scope.launch {
-            settings.setResumeSync(on)
-            // The switch and its line say it is on; nothing more to say.
-            if (on) com.tmplayer.data.ResumeSync.syncSoon(settings, afterMs = 0)
-        }
-    }
     // The picker: the chats added decide what Chats, Home and search show (HX27). The one list of
     // which chats TMPlayer shows: a chat's "Remove from Veylora" unticks a chat here (2026-11-01).
     val added by com.tmplayer.data.AddedChats.choice.collectAsState()
@@ -502,6 +495,90 @@ internal fun AccountRows(state: ShellState, onPin: (DesktopPinFlow) -> Unit, onK
     Group(s.settingsAccountSignedIn)
     // Where the account is signed in, and ending a session (CP83): behind this page's PIN.
     Action(s.settingsDevices, s.settingsDevicesDetail, TmIcons.Phone) { com.tmplayer.ui.settings.DevicesScreenState.open = true }
+    val toast = rememberToast()
+    val resumeSync by settings.resumeSync.collectAsState(initial = false)
+    val resumeSyncStatus by settings.resumeSyncStatus.collectAsState(initial = null)
+    val resumeSyncAt by settings.resumeSyncAt.collectAsState(initial = 0L)
+    val resumeSyncRunning by com.tmplayer.data.ResumeSync.running.collectAsState()
+    var syncConfirm by remember { mutableStateOf<Confirm?>(null) }
+    Toggle(s.syncplaceSwitch, if (resumeSync) s.syncplaceSwitchOn else s.syncplaceSwitchOff, resumeSync, icon = TmIcons.History) { on ->
+        if (on) {
+            scope.launch {
+                settings.setResumeSync(true)
+                settings.setKeepPlaceCardSeen()
+                com.tmplayer.data.ResumeSync.syncSoon(settings, afterMs = 0)
+            }
+            toast(s.syncplaceStarted)
+        } else {
+            scope.launch { settings.setResumeSync(false) }
+        }
+    }
+    Text(
+        s.syncplacePrivacy,
+        style = MaterialTheme.typography.bodySmall,
+        color = Tone.muted,
+        modifier = Modifier.padding(horizontal = SETTING_INSET),
+    )
+    val syncChannel by settings.syncChannel.collectAsState(initial = null)
+    val syncChannelBlock by settings.syncChannelBlock.collectAsState(initial = null)
+    Action(
+        s.syncchannelRowTitle,
+        com.tmplayer.ui.settings.syncChannelRowLine(s, syncChannel, syncChannelBlock),
+        TmIcons.Account,
+    ) { com.tmplayer.ui.settings.SyncChannelScreenState.open = true }
+    if (resumeSync) {
+        Action(
+            com.tmplayer.data.SyncWords.action(resumeSyncStatus),
+            com.tmplayer.data.SyncWords.status(resumeSyncStatus, resumeSyncAt, resumeSyncRunning),
+            TmIcons.Refresh,
+            end = RowEnd.None,
+            enabled = !resumeSyncRunning,
+        ) {
+            if (resumeSyncStatus?.kind == com.tmplayer.data.SyncStatus.Kind.Unreadable) {
+                syncConfirm = Confirm(
+                    title = s.settingsResumeSyncReplaceTitle,
+                    message = s.settingsResumeSyncReplaceMessage,
+                    detail = null,
+                    confirmLabel = s.settingsResumeSyncReplace,
+                ) {
+                    com.tmplayer.platform.Background.scope.launch {
+                        com.tmplayer.data.ResumeSync.sync(settings, manual = true, replace = true)
+                    }
+                }
+            } else {
+                com.tmplayer.platform.Background.scope.launch { com.tmplayer.data.ResumeSync.sync(settings, manual = true) }
+            }
+        }
+        Action(s.settingsResumeSyncDelete, s.settingsResumeSyncDeleteDetail, TmIcons.Delete, end = RowEnd.None) {
+            syncConfirm = Confirm(
+                title = s.settingsResumeSyncDeleteTitle,
+                message = s.settingsResumeSyncDeleteMessage,
+                detail = null,
+                confirmLabel = s.commonDelete,
+            ) {
+                scope.launch {
+                    val deleted = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { com.tmplayer.data.ResumeSync.turnOffAndDelete(settings) }.getOrDefault(false)
+                    }
+                    toast(if (deleted) s.settingsResumeSyncDeleted else s.settingsResumeSyncDeleteFailed)
+                }
+            }
+        }
+    }
+    syncConfirm?.let { asked ->
+        ConfirmDialog(
+            title = asked.title,
+            message = asked.message,
+            detail = asked.detail,
+            confirmLabel = asked.confirmLabel ?: s.commonClear,
+            destructive = asked.destructive,
+            onConfirm = {
+                syncConfirm = null
+                asked.action()
+            },
+            onDismiss = { syncConfirm = null },
+        )
+    }
     // Last, under the card rather than in it: the one press here that ends the session. It asks first.
     SignOutButton(s.settingsSignOut) { confirmSignOut = true }
     if (confirmSignOut) SignOutDialog(state, onDismiss = { confirmSignOut = false })

@@ -114,6 +114,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.tmplayer.R
 import com.tmplayer.data.BackupWords
+import com.tmplayer.data.AccountOwner
+import com.tmplayer.data.Accounts
 import com.tmplayer.data.AppLockSession
 import com.tmplayer.data.AppLockSettings
 import com.tmplayer.data.CacheShelf
@@ -132,10 +134,13 @@ import com.tmplayer.data.Notice
 import com.tmplayer.data.OfflineDownloads
 import com.tmplayer.data.RestorePlan
 import com.tmplayer.data.ResumeRewind
+import com.tmplayer.data.ResumeSync
 import com.tmplayer.data.SettingsStore
 import com.tmplayer.data.SizeFilter
 import com.tmplayer.data.StorageSplit
 import com.tmplayer.data.SupportReminder
+import com.tmplayer.data.SyncStatus
+import com.tmplayer.data.SyncWords
 import com.tmplayer.data.Td
 import com.tmplayer.data.ThemeChoice
 import com.tmplayer.data.UiScale
@@ -226,6 +231,8 @@ private sealed interface Prompt {
     data object ClearHistory : Prompt
     data object ClearFavorites : Prompt
     data object SignOut : Prompt
+    data object ReplaceSync : Prompt
+    data object DeleteSync : Prompt
 
     /** A backup file picked, with what restoring it would change. */
     data class Restore(val plan: RestorePlan) : Prompt
@@ -316,6 +323,11 @@ fun SettingsScreen(
     val detailFirst by settings.detailFirst.collectAsStateWithLifecycle(initialValue = true)
     val rememberSearches by settings.rememberSearches.collectAsStateWithLifecycle(initialValue = true)
     val resumeSync by settings.resumeSync.collectAsStateWithLifecycle(initialValue = false)
+    val resumeSyncStatus by settings.resumeSyncStatus.collectAsStateWithLifecycle(initialValue = null)
+    val resumeSyncAt by settings.resumeSyncAt.collectAsStateWithLifecycle(initialValue = 0L)
+    val resumeSyncRunning by ResumeSync.running.collectAsStateWithLifecycle()
+    val syncChannel by settings.syncChannel.collectAsStateWithLifecycle(initialValue = null)
+    val syncChannelBlock by settings.syncChannelBlock.collectAsStateWithLifecycle(initialValue = null)
     val wifiOnly by settings.wifiOnlyDownloads.collectAsStateWithLifecycle(initialValue = false)
     val saveMobileData by settings.saveMobileData.collectAsStateWithLifecycle(initialValue = false)
     val trickplayOn by settings.trickplay.collectAsStateWithLifecycle(initialValue = true)
@@ -1271,24 +1283,6 @@ fun SettingsScreen(
                         onToggle = { scope.launch { settings.setRememberSearches(!rememberSearches) } },
                     )
                 }
-                // Resume across devices: opt in, explained in full on the row itself, since it
-                // writes a message to the viewer's own Saved Messages.
-                item {
-                    ToggleRow(
-                        title = s.settingsResumeSync,
-                        subtitle = if (resumeSync) s.settingsResumeSyncOn else s.settingsResumeSyncOff,
-                        icon = TmIcons.History,
-                        checked = resumeSync,
-                        onToggle = {
-                            scope.launch {
-                                val on = !resumeSync
-                                settings.setResumeSync(on)
-                                // The switch and its line say it is on; nothing more to say.
-                                if (on) com.tmplayer.data.ResumeSync.syncSoon(settings, afterMs = 0)
-                            }
-                        },
-                    )
-                }
                 // The picker, always listed: the chats added decide what Chats, Home and search
                 // show. The one list of which chats TMPlayer shows (2026-11-01): a chat's menu
                 // "Remove from Veylora" unticks a chat here, and Home's Recently added follows it.
@@ -1684,6 +1678,62 @@ fun SettingsScreen(
                         modifier = Modifier.focusRequester(devicesFocus),
                         onClick = { devicesOpen = true },
                     )
+                }
+                item {
+                    ToggleRow(
+                        title = s.syncplaceSwitch,
+                        subtitle = if (resumeSync) s.syncplaceSwitchOn else s.syncplaceSwitchOff,
+                        icon = TmIcons.History,
+                        checked = resumeSync,
+                        onToggle = {
+                            val on = !resumeSync
+                            scope.launch {
+                                settings.setResumeSync(on)
+                                if (on) {
+                                    settings.setKeepPlaceCardSeen()
+                                    ResumeSync.syncSoon(settings, afterMs = 0)
+                                }
+                            }
+                            if (on) toast(s.syncplaceStarted)
+                        },
+                    )
+                }
+                settingsNote { SettingsNoteText(s.syncplacePrivacy) }
+                item {
+                    ActionRow(
+                        title = s.syncchannelRowTitle,
+                        subtitle = syncChannelRowLine(s, syncChannel, syncChannelBlock),
+                        icon = TmIcons.Account,
+                        onClick = { SyncChannelScreenState.open = true },
+                    )
+                }
+                if (resumeSync) {
+                    item {
+                        ActionRow(
+                            title = SyncWords.action(resumeSyncStatus),
+                            subtitle = SyncWords.status(resumeSyncStatus, resumeSyncAt, resumeSyncRunning),
+                            icon = TmIcons.Refresh,
+                            onClick = {
+                                if (!resumeSyncRunning) {
+                                    if (resumeSyncStatus?.kind == SyncStatus.Kind.Unreadable) {
+                                        prompt = Prompt.ReplaceSync
+                                    } else {
+                                        com.tmplayer.App.backgroundScope.launch(AccountOwner(Accounts.stamp)) {
+                                            ResumeSync.sync(settings, manual = true)
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    item {
+                        ActionRow(
+                            title = s.settingsResumeSyncDelete,
+                            subtitle = s.settingsResumeSyncDeleteDetail,
+                            icon = TmIcons.Delete,
+                            onClick = { prompt = Prompt.DeleteSync },
+                        )
+                    }
                 }
                 // Last, under the cards rather than in one: the one press here that ends the
                 // session, asked first (Prompt.SignOut).
@@ -2158,8 +2208,13 @@ fun SettingsScreen(
         return
     }
 
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { SyncChannelScreenState.open = false } }
     if (devicesOpen) {
         com.tmplayer.ui.settings.DevicesScreen(onClose = { devicesOpen = false; devicesClosed = true })
+        return
+    }
+    if (SyncChannelScreenState.open) {
+        SyncChannelScreen(settings, onClose = { SyncChannelScreenState.open = false })
         return
     }
     // Back from Devices on a television lands on its row again.
@@ -2403,6 +2458,37 @@ fun SettingsScreen(
                 onDismiss = { prompt = null },
             )
         }
+
+        Prompt.ReplaceSync -> TvConfirm(
+            title = s.settingsResumeSyncReplaceTitle,
+            message = s.settingsResumeSyncReplaceMessage,
+            detail = null,
+            confirmLabel = s.settingsResumeSyncReplace,
+            onConfirm = {
+                prompt = null
+                com.tmplayer.App.backgroundScope.launch(AccountOwner(Accounts.stamp)) {
+                    ResumeSync.sync(settings, manual = true, replace = true)
+                }
+            },
+            onDismiss = { prompt = null },
+        )
+
+        Prompt.DeleteSync -> TvConfirm(
+            title = s.settingsResumeSyncDeleteTitle,
+            message = s.settingsResumeSyncDeleteMessage,
+            detail = null,
+            confirmLabel = s.commonDelete,
+            onConfirm = {
+                prompt = null
+                scope.launch {
+                    val deleted = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { ResumeSync.turnOffAndDelete(settings) }.getOrDefault(false)
+                    }
+                    toast(if (deleted) s.settingsResumeSyncDeleted else s.settingsResumeSyncDeleteFailed)
+                }
+            },
+            onDismiss = { prompt = null },
+        )
 
         null -> Unit
     }

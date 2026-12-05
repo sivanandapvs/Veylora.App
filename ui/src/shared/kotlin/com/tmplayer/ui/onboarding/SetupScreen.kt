@@ -537,6 +537,7 @@ internal fun SetupButton(
     label: String,
     icon: Boolean = false,
     primary: Boolean = false,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -560,6 +561,7 @@ internal fun SetupButton(
             // focused primary button also gets an outline in the text colour.
             .then(if (primary && focused) Modifier.border(2.dp, Tone.text, CircleShape) else Modifier)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactions,
                 indication = if (touch) LocalIndication.current else null,
                 role = Role.Button,
@@ -568,11 +570,12 @@ internal fun SetupButton(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val color = when {
+        val baseColor = when {
             focused -> Tone.onFocusFill
             primary -> Tone.onAccent
             else -> Tone.text
         }
+        val color = if (enabled) baseColor else baseColor.copy(alpha = 0.5f)
         if (icon) {
             Icon(TmIcons.ArrowBack, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))

@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
 import java.io.File
 
@@ -57,6 +58,21 @@ object SettingsDefaults {
 private val RESUME_SYNC = booleanPreferencesKey("resume_sync")
 private val RESUME_SYNC_MESSAGE = longPreferencesKey("resume_sync_message")
 private val RESUME_SYNC_KEYS = stringPreferencesKey("resume_sync_keys")
+private val RESUME_SYNC_FILE = longPreferencesKey("resume_sync_file")
+private val RESUME_SYNC_FAVOURITES = stringPreferencesKey("resume_sync_favourites")
+private val RESUME_SYNC_AT = longPreferencesKey("resume_sync_at")
+private val RESUME_SYNC_ACCOUNT = longPreferencesKey("resume_sync_account")
+private val RESUME_SYNC_SENT_AT = longPreferencesKey("resume_sync_sent_at")
+private val RESUME_SYNC_STATUS = stringPreferencesKey("resume_sync_status")
+private val SYNC_CHANNEL = longPreferencesKey("sync_channel")
+private val SYNC_CHANNEL_TITLE = stringPreferencesKey("sync_channel_title")
+private val SYNC_CHANNEL_ACCOUNT = longPreferencesKey("sync_channel_account")
+private val SYNC_CHANNEL_BLOCK = stringPreferencesKey("sync_channel_block")
+private val SYNC_FILE_CHAT = longPreferencesKey("sync_file_chat")
+private val SYNC_SENT_CHAT = longPreferencesKey("sync_sent_chat")
+private val SYNC_OLD_COPY = stringPreferencesKey("sync_old_copy")
+private val KEEP_PLACE_CARD_SEEN = booleanPreferencesKey("keep_place_card_seen")
+private val KEEP_PLACE_WROTE_AT = longPreferencesKey("keep_place_wrote_at")
 private val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
 private val BACKGROUND_AUDIO = booleanPreferencesKey("background_audio")
 private val PIP_ON_LEAVE = booleanPreferencesKey("pip_on_leave")
@@ -242,6 +258,9 @@ private val CACHED_VIDEO = stringPreferencesKey("cached_video")
  */
 private val DOWNLOAD_QUEUE = stringPreferencesKey("download_queue")
 
+/** The TDLib database the stored queue's file ids belong to ([DatabaseMarker]). */
+private val DOWNLOAD_QUEUE_DB = stringPreferencesKey("download_queue_db")
+
 /** Set once the downloads recorded before they had a folder of their own have been moved into it. */
 private val DOWNLOADS_MIGRATED = booleanPreferencesKey("downloads_migrated")
 
@@ -317,14 +336,23 @@ private fun speedKey(scope: String) = floatPreferencesKey(
 
 /** Where playback stopped, so the next launch can offer to continue. */
 private fun resumeKey(chatId: Long, messageId: Long) =
-    longPreferencesKey("resume_${chatId}_$messageId")
+    resumeKey(ProgressKeys.of(chatId, messageId))
+
+private fun resumeKey(ids: String) =
+    longPreferencesKey("resume_$ids")
 
 private fun durationKey(chatId: Long, messageId: Long) =
-    longPreferencesKey("duration_${chatId}_$messageId")
+    durationKey(ProgressKeys.of(chatId, messageId))
+
+private fun durationKey(ids: String) =
+    longPreferencesKey("duration_$ids")
 
 /** Title, chat and file id, so a half-watched video can be reopened without its chat loaded. */
 private fun metaKey(chatId: Long, messageId: Long) =
-    stringPreferencesKey("meta_${chatId}_$messageId")
+    metaKey(ProgressKeys.of(chatId, messageId))
+
+private fun metaKey(ids: String) =
+    stringPreferencesKey("meta_$ids")
 
 /** The forum topic last browsed in one group, so it opens where the viewer left it. 0 is all. */
 private fun topicKey(chatId: Long) = longPreferencesKey("topic_$chatId")
@@ -342,7 +370,10 @@ private fun videoFilterKey(chatId: Long) = stringPreferencesKey("vfilter_$chatId
 
 /** The subtitle and audio offsets the viewer set for one file. See [SyncDelays]. */
 private fun delayKey(chatId: Long, messageId: Long) =
-    stringPreferencesKey("delay_${chatId}_$messageId")
+    delayKey(ProgressKeys.of(chatId, messageId))
+
+private fun delayKey(ids: String) =
+    stringPreferencesKey("delay_$ids")
 
 /**
  * The same line again, for the Downloads screen.
@@ -355,6 +386,7 @@ private fun downloadKey(chatId: Long, messageId: Long) =
     stringPreferencesKey("dl_${chatId}_$messageId")
 
 /** The same line again for a video nobody asked to keep, which playing one leaves behind. */
+private const val SYNC_TITLE_MAX = 120
 private const val CACHED_PREFIX = "wc_"
 private const val SETUP_PENDING = "pending"
 private const val SETUP_DONE = "done"
@@ -385,6 +417,10 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         .map(transform)
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
+
+    private suspend fun owned(owner: AccountStamp?, block: suspend () -> Unit) {
+        if (owner == null) block() else withContext(AccountOwner(owner)) { block() }
+    }
 
     // ---- added chats ------------------------------------------------------------------------
 
@@ -547,6 +583,21 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         }
     }
 
+    suspend fun clearAccountData(keepDownloads: Boolean = false) {
+        prefs.edit { prefs ->
+            for ((key, value) in prefs.asMap().entries.toList()) {
+                val name = key.name
+                if (!AccountKeys.isAccount(name)) continue
+                if (keepDownloads) {
+                    if (name == DOWNLOADS_MIGRATED.name) continue
+                    val ids = name.removePrefixOrNull("dl_")
+                    if (ids != null && decodeDownload(prefs, ids, value as? String)?.localPath != null) continue
+                }
+                prefs.remove(key)
+            }
+        }
+    }
+
     /**
      * Unstars every chat at once, which is the only way back from a tab full of them. Under the
      * kids lock ([allowed] not null) only the favourites it shows go; the hidden ones stay.
@@ -672,13 +723,57 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun correct(items: List<MediaItem>, change: (VideoCorrection) -> VideoCorrection) {
         val now = VideoCorrections.current
         val updated = items.distinctBy { it.id }.map { it to change(now[it.id] ?: VideoCorrection()) }
+        val at = System.currentTimeMillis()
         prefs.edit { prefs ->
             for ((item, correction) in updated) {
-                val key = stringPreferencesKey(VideoCorrections.keyName(item))
-                if (correction.isEmpty) prefs.remove(key) else prefs[key] = correction.encode()
+                val keyName = VideoCorrections.keyName(item)
+                val suffix = keyName.removePrefix(VideoCorrections.PREFIX)
+                val key = stringPreferencesKey(keyName)
+                val stamp = longPreferencesKey(SyncDocuments.CORRECTION_AT_PREFIX + suffix)
+                val gone = longPreferencesKey(SyncDocuments.CORRECTION_REMOVAL_PREFIX + suffix)
+                if (correction.isEmpty) {
+                    val existed = prefs[key] != null
+                    prefs.remove(key)
+                    prefs.remove(stamp)
+                    if (existed) prefs[gone] = at
+                } else {
+                    prefs.remove(gone)
+                    prefs[key] = correction.encode()
+                    prefs[stamp] = at
+                }
             }
         }
         updated.forEach { (item, correction) -> VideoCorrections.put(item.id, correction) }
+    }
+
+    suspend fun applySyncedCorrections(add: List<SyncCorrection>, remove: Map<String, Long>): Int {
+        if (add.isEmpty() && remove.isEmpty()) return 0
+        var changed = 0
+        prefs.edit { prefs ->
+            for (incoming in add) {
+                val name = incoming.key
+                val key = stringPreferencesKey(VideoCorrections.PREFIX + name)
+                val stamp = longPreferencesKey(SyncDocuments.CORRECTION_AT_PREFIX + name)
+                val gone = longPreferencesKey(SyncDocuments.CORRECTION_REMOVAL_PREFIX + name)
+                val mineAt = if (prefs[key] != null) (prefs[stamp] ?: 1L) else 0L
+                if ((prefs[gone] ?: 0L) > incoming.at || mineAt >= incoming.at) continue
+                prefs[key] = incoming.text
+                prefs[stamp] = incoming.at
+                prefs.remove(gone)
+                changed++
+            }
+            for ((name, at) in remove) {
+                val key = stringPreferencesKey(VideoCorrections.PREFIX + name)
+                val stamp = longPreferencesKey(SyncDocuments.CORRECTION_AT_PREFIX + name)
+                val gone = longPreferencesKey(SyncDocuments.CORRECTION_REMOVAL_PREFIX + name)
+                if (prefs[key] == null || (prefs[stamp] ?: 1L) >= at) continue
+                prefs.remove(key)
+                prefs.remove(stamp)
+                prefs[gone] = at
+                changed++
+            }
+        }
+        return changed
     }
 
     /**
@@ -887,16 +982,34 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun setResumeSync(value: Boolean) {
         prefs.edit {
             it[RESUME_SYNC] = value
-            // Off forgets which message it was and what it last said, so turning it on again
-            // starts by reading the message afresh.
             if (!value) {
                 it.remove(RESUME_SYNC_MESSAGE)
+                it.remove(RESUME_SYNC_FILE)
+                it.remove(SYNC_FILE_CHAT)
                 it.remove(RESUME_SYNC_KEYS)
+                it.remove(RESUME_SYNC_FAVOURITES)
+                it.remove(RESUME_SYNC_AT)
+                it.remove(RESUME_SYNC_ACCOUNT)
+                it.remove(RESUME_SYNC_SENT_AT)
+                it.remove(SYNC_SENT_CHAT)
+                it.remove(RESUME_SYNC_STATUS)
             }
         }
     }
 
     suspend fun resumeSyncNow(): Boolean = prefs.data.first()[RESUME_SYNC] ?: false
+
+    val keepPlaceCardPending: Flow<Boolean> = read { !(it[KEEP_PLACE_CARD_SEEN] ?: false) && !(it[RESUME_SYNC] ?: false) }
+
+    suspend fun setKeepPlaceCardSeen() {
+        prefs.edit { it[KEEP_PLACE_CARD_SEEN] = true }
+    }
+
+    suspend fun resumeSyncWroteAtNow(): Long = prefs.data.first()[KEEP_PLACE_WROTE_AT] ?: 0L
+
+    suspend fun setResumeSyncWroteAt(at: Long) {
+        prefs.edit { it[KEEP_PLACE_WROTE_AT] = at }
+    }
 
     /** The Saved Messages message the places are kept in, once found or sent; 0 before. */
     suspend fun resumeSyncMessageNow(): Long = prefs.data.first()[RESUME_SYNC_MESSAGE] ?: 0L
@@ -905,16 +1018,154 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         prefs.edit { it[RESUME_SYNC_MESSAGE] = id }
     }
 
-    /** Places this device has seen in the remote document, with their observed timestamps. */
+    /** Places this device has seen in the remote document, with their observed timestamps (legacy v1 support). */
     suspend fun resumeSyncKeysNow(): Map<String, Long> =
         prefs.data.first()[RESUME_SYNC_KEYS].orEmpty().split(',').mapNotNull { record ->
             val at = record.substringAfter(':', "").toLongOrNull() ?: return@mapNotNull null
             record.substringBefore(':') to at
         }.toMap()
 
-    suspend fun setResumeSyncKeys(keys: Map<String, Long>) {
-        prefs.edit { preferences ->
-            preferences[RESUME_SYNC_KEYS] = keys.entries.joinToString(",") { entry -> "${entry.key}:${entry.value}" }
+    suspend fun setResumeSyncKeys(keys: Set<String>) {
+        prefs.edit { it[RESUME_SYNC_KEYS] = keys.joinToString(",") }
+    }
+
+    suspend fun resumeSyncFileNow(): Long = prefs.data.first()[RESUME_SYNC_FILE] ?: 0L
+
+    suspend fun setResumeSyncFile(id: Long) {
+        prefs.edit { it[RESUME_SYNC_FILE] = id }
+    }
+
+    suspend fun resumeSyncBaseNow(): SyncBase {
+        val p = prefs.data.first()
+        return SyncBase(
+            resumeKeys = p[RESUME_SYNC_KEYS].orEmpty().split(',').filter { it.isNotBlank() }.toSet(),
+            favourites = p[RESUME_SYNC_FAVOURITES].orEmpty().split(',').mapNotNull { it.trim().toLongOrNull() }.toSet(),
+            at = p[RESUME_SYNC_AT] ?: 0L,
+        )
+    }
+
+    suspend fun setResumeSyncBase(base: SyncBase) {
+        prefs.edit {
+            it[RESUME_SYNC_KEYS] = base.resumeKeys.joinToString(",")
+            it[RESUME_SYNC_FAVOURITES] = base.favourites.joinToString(",")
+            it[RESUME_SYNC_AT] = base.at
+        }
+    }
+
+    suspend fun resumeSyncAccountNow(): Long = prefs.data.first()[RESUME_SYNC_ACCOUNT] ?: 0L
+
+    suspend fun setResumeSyncAccount(id: Long) {
+        prefs.edit { it[RESUME_SYNC_ACCOUNT] = id }
+    }
+
+    suspend fun resumeSyncSentAtNow(): Long = prefs.data.first()[RESUME_SYNC_SENT_AT] ?: 0L
+
+    suspend fun setResumeSyncSentAt(at: Long) {
+        prefs.edit { it[RESUME_SYNC_SENT_AT] = at }
+    }
+
+    val syncChannel: Flow<SyncChannelChoice?> = read { decodeSyncChannel(it) }
+
+    suspend fun syncChannelNow(): SyncChannelChoice? = decodeSyncChannel(prefs.data.first())
+
+    private fun decodeSyncChannel(p: Preferences): SyncChannelChoice? {
+        val chat = p[SYNC_CHANNEL] ?: return null
+        if (chat == 0L) return null
+        return SyncChannelChoice(chat, p[SYNC_CHANNEL_TITLE].orEmpty(), p[SYNC_CHANNEL_ACCOUNT] ?: 0L)
+    }
+
+    suspend fun setSyncChannel(choice: SyncChannelChoice?) {
+        prefs.edit {
+            if (choice == null) {
+                it.remove(SYNC_CHANNEL)
+                it.remove(SYNC_CHANNEL_TITLE)
+                it.remove(SYNC_CHANNEL_ACCOUNT)
+            } else {
+                it[SYNC_CHANNEL] = choice.chatId
+                it[SYNC_CHANNEL_TITLE] = choice.title.take(SYNC_TITLE_MAX)
+                it[SYNC_CHANNEL_ACCOUNT] = choice.account
+            }
+            it.remove(SYNC_CHANNEL_BLOCK)
+        }
+    }
+
+    val syncChannelBlock: Flow<SyncChannelBlock?> = read { SyncChannelBlock.decode(it[SYNC_CHANNEL_BLOCK]) }
+
+    suspend fun setSyncChannelBlock(block: SyncChannelBlock?) {
+        prefs.edit { if (block == null) it.remove(SYNC_CHANNEL_BLOCK) else it[SYNC_CHANNEL_BLOCK] = block.encode() }
+    }
+
+    suspend fun syncFileChatNow(): Long = prefs.data.first()[SYNC_FILE_CHAT] ?: 0L
+
+    suspend fun setSyncFileChat(chatId: Long) {
+        prefs.edit { it[SYNC_FILE_CHAT] = chatId }
+    }
+
+    suspend fun syncSentChatNow(): Long = prefs.data.first()[SYNC_SENT_CHAT] ?: 0L
+
+    suspend fun setSyncSentChat(chatId: Long) {
+        prefs.edit { it[SYNC_SENT_CHAT] = chatId }
+    }
+
+    val syncOldCopy: Flow<String> = read { it[SYNC_OLD_COPY].orEmpty() }
+
+    suspend fun setSyncOldCopy(place: String) {
+        prefs.edit { if (place.isBlank()) it.remove(SYNC_OLD_COPY) else it[SYNC_OLD_COPY] = place.take(SYNC_TITLE_MAX) }
+    }
+
+    val resumeSyncStatus: Flow<SyncStatus?> = read { SyncStatus.decode(it[RESUME_SYNC_STATUS]) }
+
+    val resumeSyncAt: Flow<Long> = read { it[RESUME_SYNC_AT] ?: 0L }
+
+    suspend fun setResumeSyncStatus(status: SyncStatus) {
+        prefs.edit { it[RESUME_SYNC_STATUS] = status.encode() }
+    }
+
+    /** Imports a synced resume record (either Telegram or TorBox) if newer than the local copy. */
+    suspend fun importSyncedResume(record: ResumeRecord, fileId: Int, title: String, chatTitle: String): Boolean {
+        if (record.identity !is MediaIdentity.TorBox && fileId <= 0) return false
+        val ids = record.progressKey
+        var wrote = false
+        prefs.edit { prefs ->
+            val local = ResumeRecord.updatedAtOf(prefs[metaKey(ids)]) ?: Long.MIN_VALUE
+            if (local >= record.updatedAt && prefs[resumeKey(ids)] != null) return@edit
+            prefs[resumeKey(ids)] = record.positionMs
+            if (record.durationMs > 0) prefs[durationKey(ids)] = record.durationMs
+            prefs[metaKey(ids)] = ResumeRecord.encode(
+                fileId = if (record.identity is MediaIdentity.TorBox) 0 else fileId,
+                title = title.ifBlank { record.title },
+                chatTitle = chatTitle,
+                sizeBytes = record.sizeBytes,
+                durationSec = record.durationSec,
+                updatedAt = record.updatedAt,
+                state = record.state,
+            )
+            evictOldestHistory(prefs)
+            wrote = true
+        }
+        return wrote
+    }
+
+    suspend fun dropSyncedResume(key: String, at: Long) {
+        val valid = key.startsWith("torbox:") && MediaIdentity.parse(key) is MediaIdentity.TorBox ||
+            key.split('_').let { it.size == 2 && it[0].toLongOrNull() != null && it[1].toLongOrNull() != null }
+        if (!valid) return
+        prefs.edit { prefs ->
+            val local = ResumeRecord.updatedAtOf(prefs[metaKey(key)]) ?: return@edit
+            if (local >= at) return@edit
+            prefs.remove(resumeKey(key))
+            prefs.remove(durationKey(key))
+            prefs.remove(metaKey(key))
+        }
+    }
+
+    suspend fun applySyncedFavourites(add: Set<Long>, remove: Set<Long>) {
+        if (add.isEmpty() && remove.isEmpty()) return
+        prefs.edit { prefs ->
+            val current = prefs[FAVORITES].orEmpty().toMutableSet()
+            current.removeAll(remove.map(Long::toString).toSet())
+            current.addAll(add.map(Long::toString))
+            prefs[FAVORITES] = current
         }
     }
 
@@ -949,7 +1200,7 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun dropSyncedResume(tomb: ResumeSyncDoc.Tomb) {
         prefs.edit { prefs ->
             val local = ResumeRecord.updatedAtOf(prefs[metaKey(tomb.chatId, tomb.messageId)]) ?: return@edit
-            if (local > tomb.at) return@edit
+            if (local >= tomb.at) return@edit
             prefs.remove(resumeKey(tomb.chatId, tomb.messageId))
             prefs.remove(durationKey(tomb.chatId, tomb.messageId))
             prefs.remove(metaKey(tomb.chatId, tomb.messageId))
@@ -1681,12 +1932,18 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      * written until then.
      */
     suspend fun syncDelays(chatId: Long, messageId: Long): SyncDelays =
-        SyncDelays.decode(prefs.data.first()[delayKey(chatId, messageId)])
+        syncDelays(ProgressKeys.of(chatId, messageId))
 
-    suspend fun setSyncDelays(chatId: Long, messageId: Long, delays: SyncDelays) {
+    suspend fun syncDelays(progressKey: String): SyncDelays =
+        SyncDelays.decode(prefs.data.first()[delayKey(progressKey)])
+
+    suspend fun setSyncDelays(chatId: Long, messageId: Long, delays: SyncDelays) =
+        setSyncDelays(ProgressKeys.of(chatId, messageId), delays)
+
+    suspend fun setSyncDelays(progressKey: String, delays: SyncDelays) {
         prefs.edit { prefs ->
-            delays.encode()?.let { prefs[delayKey(chatId, messageId)] = it }
-                ?: prefs.remove(delayKey(chatId, messageId))
+            delays.encode()?.let { prefs[delayKey(progressKey)] = it }
+                ?: prefs.remove(delayKey(progressKey))
         }
     }
 
@@ -2354,7 +2611,10 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     // ---- resume -----------------------------------------------------------------------------
 
     suspend fun resumePosition(chatId: Long, messageId: Long): Long =
-        prefs.data.first()[resumeKey(chatId, messageId)] ?: 0L
+        resumePosition(ProgressKeys.of(chatId, messageId))
+
+    suspend fun resumePosition(progressKey: String): Long =
+        prefs.data.first()[resumeKey(progressKey)] ?: 0L
 
     /**
      * Where [item] was left, whichever copy of it was playing: its own record, or the newest of its
@@ -2363,11 +2623,11 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      */
     suspend fun resumeRecordFor(item: MediaItem): ResumeRecord? =
         VideoCopies.resumeOf(item, continueWatching.first())
-            ?: resumeRecord(item.chatId, item.messageId)
+            ?: resumeRecord(item.progressKey)
 
     /** [resumeStart] for a video whose place may have been written on another copy of it. */
     suspend fun resumeStartFor(item: MediaItem): Long =
-        ResumeRewind.start(resumeRecordFor(item)?.positionMs ?: resumePosition(item.chatId, item.messageId), resumeRewindNow())
+        ResumeRewind.start(resumeRecordFor(item)?.positionMs ?: resumePosition(item.progressKey), resumeRewindNow())
 
     // ---- copies -----------------------------------------------------------------------------
 
@@ -2469,14 +2729,17 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      * The whole resume point for one video, with the [ResumeState] it was playing with, or null
      * when there is none (or its description is missing).
      */
-    suspend fun resumeRecord(chatId: Long, messageId: Long): ResumeRecord? {
+    suspend fun resumeRecord(chatId: Long, messageId: Long): ResumeRecord? =
+        resumeRecord(ProgressKeys.of(chatId, messageId))
+
+    suspend fun resumeRecord(progressKey: String): ResumeRecord? {
         val prefs = prefs.data.first()
-        val positionMs = prefs[resumeKey(chatId, messageId)] ?: return null
+        val positionMs = prefs[resumeKey(progressKey)] ?: return null
         return ResumeRecord.decode(
-            key = SettingsStore.progressKey(chatId, messageId),
-            encoded = prefs[metaKey(chatId, messageId)],
+            key = progressKey,
+            encoded = prefs[metaKey(progressKey)],
             positionMs = positionMs,
-            durationMs = prefs[durationKey(chatId, messageId)] ?: 0L,
+            durationMs = prefs[durationKey(progressKey)] ?: 0L,
         )
     }
 
@@ -2521,7 +2784,7 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
                     positionMs = positionMs,
                     durationMs = prefs[longPreferencesKey("duration_$ids")] ?: 0L,
                 ) ?: continue
-                if (KidsLock.allows(allowed, record.chatId)) add(record)
+                if (record.identity is MediaIdentity.TorBox || KidsLock.allows(allowed, record.chatId)) add(record)
             }
         }.sortedByDescending { it.updatedAt }
     }
@@ -2586,6 +2849,11 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         prefs.edit { it[DOWNLOADS_MIGRATED] = true }
     }
 
+    suspend fun downloadPathsOfEveryProfileNow(): List<String> {
+        val views = (prefs as? AccountScopedDataStore)?.everyProfileNow()?.values ?: listOf(prefs.data.first())
+        return views.flatMap { view -> decodeDownloads(view).mapNotNull { it.localPath } }
+    }
+
     private fun decodeDownloads(prefs: Preferences): List<ResumeRecord> = buildList {
         for ((key, value) in prefs.asMap()) {
             val ids = key.name.removePrefixOrNull("dl_") ?: continue
@@ -2618,15 +2886,31 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      * many bytes are actually on disk rather than trusting a number the crash may have caught mid
      * write.
      */
-    suspend fun saveDownloadQueue(requests: List<DownloadRequest>) {
+    suspend fun saveDownloadQueue(
+        requests: List<DownloadRequest>,
+        owner: AccountStamp? = null,
+        database: String? = DATABASE_OF_STORE,
+        rowsGeneration: Long? = null,
+    ) = owned(owner) {
+        val marker = if (database == DATABASE_OF_STORE) {
+            val folder = (owner ?: kotlinx.coroutines.currentCoroutineContext()[AccountOwner]?.stamp)?.folder ?: Accounts.activeFolder.value
+            Td.databaseMarkerFor(folder)
+        } else {
+            database
+        }
         prefs.edit { prefs ->
+            if (rowsGeneration != null && OfflineDownloads.rowsGeneration != rowsGeneration) return@edit
             if (requests.isEmpty()) {
                 prefs.remove(DOWNLOAD_QUEUE)
+                prefs.remove(DOWNLOAD_QUEUE_DB)
             } else {
                 prefs[DOWNLOAD_QUEUE] = DownloadRequest.encodeAll(requests)
+                if (marker != null) prefs[DOWNLOAD_QUEUE_DB] = marker
             }
         }
     }
+
+    suspend fun downloadQueueDatabaseNow(): String? = prefs.data.first()[DOWNLOAD_QUEUE_DB]
 
     /**
      * Remembers a video as one that has been fetched, so Downloads can name it later.
@@ -2663,43 +2947,40 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         positionMs: Long,
         durationMs: Long = 0L,
         description: String? = null,
-    ) {
+        owner: AccountStamp? = null,
+    ) = saveResumePosition(ProgressKeys.of(chatId, messageId), positionMs, durationMs, description, owner)
+
+    suspend fun saveResumePosition(
+        progressKey: String,
+        positionMs: Long,
+        durationMs: Long = 0L,
+        description: String? = null,
+        owner: AccountStamp? = null,
+    ) = owned(owner) {
         prefs.edit { prefs ->
-            val key = resumeKey(chatId, messageId)
-            // Watch time for the support ladder, read off the same heartbeat.
-            noteSupportProgress(prefs, progressKey(chatId, messageId), positionMs, System.currentTimeMillis())
-            // Still inside the few seconds the resume rewound: the place saved before stands, or
-            // opening and closing a video would walk it back by the rewind every time.
+            val key = resumeKey(progressKey)
+            noteSupportProgress(prefs, progressKey, positionMs, System.currentTimeMillis())
             val positionMs = ResumeRewind.kept(prefs[key], positionMs, ResumeRewind.sanitise(prefs[RESUME_REWIND]))
-            // In the first three minutes there is nothing new worth resuming, but a place saved
-            // before stands: reopening a film and closing it again, or a beat that lands before
-            // the resume seek, must not wipe it. Starting over clears it on purpose instead.
             if (positionMs < ResumeRules.MIN_POSITION_MS) return@edit
-            // In the credits: there is nothing worth resuming.
             if (!ResumeRules.keeps(positionMs, durationMs)) {
-                val played = recordOf(prefs, chatId, messageId, description)?.toMediaItem()
+                val played = recordOf(prefs, progressKey, description)?.toMediaItem()
                 prefs.remove(key)
-                prefs.remove(durationKey(chatId, messageId))
-                prefs.remove(metaKey(chatId, messageId))
-                // Finished in this copy is finished in all of them: an older place in another copy
-                // would otherwise come back to Continue watching in its stead.
+                prefs.remove(durationKey(progressKey))
+                prefs.remove(metaKey(progressKey))
                 if (played != null) forgetCopies(prefs, played)
             } else {
-                // Only this copy's own line is written. The other copies keep theirs, and the
-                // newest of them is the one read (VideoCopies.resumeOf, HomeRows.foldCopies).
                 prefs[key] = positionMs
-                if (durationMs > 0) prefs[durationKey(chatId, messageId)] = durationMs
-                if (description != null) prefs[metaKey(chatId, messageId)] = description
+                if (durationMs > 0) prefs[durationKey(progressKey)] = durationMs
+                if (description != null) prefs[metaKey(progressKey)] = description
                 evictOldestHistory(prefs)
             }
         }
     }
 
     /** The record [description] describes for the ids, else the one stored for them, or null. */
-    private fun recordOf(prefs: Preferences, chatId: Long, messageId: Long, description: String?): ResumeRecord? {
-        val ids = progressKey(chatId, messageId)
+    private fun recordOf(prefs: Preferences, ids: String, description: String?): ResumeRecord? {
         return description?.let { ResumeRecord.decode(ids, it, 0L, 0L) }
-            ?: ResumeRecord.decode(ids, prefs[metaKey(chatId, messageId)], 0L, 0L)
+            ?: ResumeRecord.decode(ids, prefs[metaKey(ids)], 0L, 0L)
     }
 
     /**
@@ -2710,12 +2991,13 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         val copies = prefs.asMap().keys.mapNotNull { key ->
             val ids = key.name.removePrefixOrNull("meta_") ?: return@mapNotNull null
             ResumeRecord.decode(ids, prefs[stringPreferencesKey(key.name)], 0L, 0L)
-        }.filter { it.messageId != played.messageId || it.chatId != played.chatId }
+        }.filter { it.progressKey != played.progressKey }
             .filter { VideoCopies.sameVideo(played, it) }
         for (copy in copies) {
-            prefs.remove(resumeKey(copy.chatId, copy.messageId))
-            prefs.remove(durationKey(copy.chatId, copy.messageId))
-            prefs.remove(metaKey(copy.chatId, copy.messageId))
+            val copyKey = copy.progressKey
+            prefs.remove(resumeKey(copyKey))
+            prefs.remove(durationKey(copyKey))
+            prefs.remove(metaKey(copyKey))
         }
     }
 
@@ -2814,38 +3096,51 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun restoreEntries(writes: (Map<String, Any>) -> Map<String, Any>) {
         prefs.edit { prefs ->
             val now = prefs.asMap().mapKeys { it.key.name }
-            for ((name, value) in writes(now)) prefs.putRaw(name, value)
+            val written = writes(now)
+            for ((name, value) in written) prefs.putRaw(name, value)
+            val at = System.currentTimeMillis()
+            for (name in written.keys) {
+                if (VideoCorrections.idOf(name) == null) continue
+                val id = name.removePrefix(VideoCorrections.PREFIX)
+                val gone = longPreferencesKey(SyncDocuments.CORRECTION_REMOVAL_PREFIX + id)
+                if (prefs[gone] != null) {
+                    prefs.remove(gone)
+                    prefs[longPreferencesKey(SyncDocuments.CORRECTION_AT_PREFIX + id)] = at
+                }
+            }
             evictOldestHistory(prefs)
         }
     }
 
-    /**
-     * Forgets where one video was left: this copy's place, and the place of any other copy of the
-     * same video ([VideoCopies.sameVideo]), so Start over or Mark as watched on one copy does not
-     * leave another's older place to resume from. [item] names the video when this copy has no
-     * place of its own to read it from (Start over on a copy never played).
-     */
-    suspend fun clearResumePosition(chatId: Long, messageId: Long, item: MediaItem? = null) {
+    suspend fun clearResumePosition(
+        chatId: Long,
+        messageId: Long,
+        item: MediaItem? = null,
+        owner: AccountStamp? = null,
+    ) = clearResumePosition(ProgressKeys.of(chatId, messageId), item, owner)
+
+    suspend fun clearResumePosition(
+        progressKey: String,
+        item: MediaItem? = null,
+        owner: AccountStamp? = null,
+    ) = owned(owner) {
         prefs.edit {
-            val played = item ?: recordOf(it, chatId, messageId, null)?.toMediaItem()
-            it.remove(resumeKey(chatId, messageId))
-            it.remove(durationKey(chatId, messageId))
-            it.remove(metaKey(chatId, messageId))
+            val played = item ?: recordOf(it, progressKey, null)?.toMediaItem()
+            it.remove(resumeKey(progressKey))
+            it.remove(durationKey(progressKey))
+            it.remove(metaKey(progressKey))
             if (played != null) forgetCopies(it, played)
         }
     }
 
-    /**
-     * "Remove from Continue watching" for a card that may stand for several copies of one video
-     * ([HomeRows.foldCopies]): every copy goes, in one edit, so none comes up in its place.
-     */
     suspend fun clearResumeCopies(record: ResumeRecord) {
         val copies = HomeRows.copiesOf(record, continueWatching.first())
         prefs.edit {
             for (copy in copies) {
-                it.remove(resumeKey(copy.chatId, copy.messageId))
-                it.remove(durationKey(copy.chatId, copy.messageId))
-                it.remove(metaKey(copy.chatId, copy.messageId))
+                val copyKey = copy.progressKey
+                it.remove(resumeKey(copyKey))
+                it.remove(durationKey(copyKey))
+                it.remove(metaKey(copyKey))
             }
         }
     }
@@ -2905,7 +3200,8 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         const val FILE_NAME = "tmplayer.preferences_pb"
 
         /** Opens the store at [file]. Call once per process and share the result. */
-        fun openDataStore(file: File): DataStore<Preferences> = openSafeDataStore(file)
+        fun openDataStore(file: File): DataStore<Preferences> =
+            AccountScopedDataStore.opened(openSafeDataStore(file))
 
         /** Whether launch should skip the chat list, given what is remembered and the setting. */
         fun autoOpenChatId(lastChatId: Long, enabled: Boolean): Long? =
@@ -2919,6 +3215,8 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         const val MAX_HISTORY = 200
 
         fun progressKey(chatId: Long, messageId: Long) = ProgressKeys.of(chatId, messageId)
+
+        fun progressKey(item: MediaItem) = item.progressKey
     }
 }
 

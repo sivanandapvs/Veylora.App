@@ -128,10 +128,14 @@ internal fun rememberBackupActions(
             }
         },
         apply = { backup ->
-            scope.launch {
-                val done = runCatching { service.restore(backup) }
-                    .onFailure { Logger.w(TAG, "Restore failed", it) }.isSuccess
-                say(if (done) L.backupRestored else L.backupReadFailed)
+            com.tmplayer.data.RestoreRun.start(
+                work = { withContext(Dispatchers.IO) { service.restore(backup) } },
+            ) { outcome ->
+                when (outcome) {
+                    com.tmplayer.data.RestoreRun.Outcome.Done -> say(L.backupRestored)
+                    com.tmplayer.data.RestoreRun.Outcome.Failed -> say(L.backupReadFailed)
+                    com.tmplayer.data.RestoreRun.Outcome.AlreadyRunning -> Unit
+                }
             }
         },
     )

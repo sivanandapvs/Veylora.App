@@ -12,9 +12,11 @@ class HistoryUndo internal constructor(
     internal val marks: List<WatchedRecord>,
     internal val later: List<WatchLaterRecord>,
     val count: Int,
+    /** The video keys ([MediaItem.progressKey]) a Mark as watched ticked, which Undo unticks again. */
+    internal val marked: List<String> = emptyList(),
 ) {
     /** Nothing was there to take, as when the same card is removed twice. */
-    val isEmpty: Boolean get() = resume.isEmpty() && marks.isEmpty() && later.isEmpty()
+    val isEmpty: Boolean get() = resume.isEmpty() && marks.isEmpty() && later.isEmpty() && marked.isEmpty()
 }
 
 /**
@@ -28,25 +30,25 @@ class HistoryUndo internal constructor(
  */
 object HistoryEdits {
 
-    /** Every copy a Continue watching card stands for ([HomeRows.foldCopies]), by [ProgressKeys]. */
+    /** Every copy a Continue watching card stands for ([HomeRows.foldCopies]), by [MediaItem.progressKey]. */
     fun idsOf(card: ResumeRecord, all: List<ResumeRecord>): List<String> =
-        HomeRows.copiesOf(card, all).map { ProgressKeys.of(it.chatId, it.messageId) }
+        HomeRows.copiesOf(card, all).map { it.progressKey }
 
     /** Every copy a Watched card stands for ([HomeRows.foldWatched]). */
     fun idsOf(card: WatchedRecord, all: List<WatchedRecord>): List<String> {
         val item = HomeRows.watchedItem(card, all)
-        return (listOf(item) + item.versions).map { ProgressKeys.of(it.chatId, it.messageId) }.distinct()
+        return (listOf(item) + item.versions).map { it.progressKey }.distinct()
     }
 
     /** One video and every copy of it, from its page or hold menu. */
     fun idsOf(item: MediaItem): List<String> =
-        (listOf(item) + item.versions).map { ProgressKeys.of(it.chatId, it.messageId) }.distinct()
+        (listOf(item) + item.versions).map { it.progressKey }.distinct()
 
     /** Remove from history for the videos [ids] name: their places and their watched ticks. */
     suspend fun remove(settings: SettingsStore, watched: WatchedStore, ids: Collection<String>, count: Int): HistoryUndo {
         val resume = settings.takeResume(ids)
         val marks = watched.takeMarks(ids)
-        pushLater(settings, resume.isNotEmpty())
+        pushLater(settings, resume.isNotEmpty() || marks.isNotEmpty())
         return HistoryUndo(resume, marks, emptyList(), count)
     }
 
@@ -70,7 +72,7 @@ object HistoryEdits {
      */
     suspend fun removeVideo(settings: SettingsStore, watched: WatchedStore, item: MediaItem): HistoryUndo {
         val continuing = settings.continueWatching.first()
-        val card = continuing.firstOrNull { it.chatId == item.chatId && it.messageId == item.messageId }
+        val card = continuing.firstOrNull { it.progressKey == item.progressKey }
         val ids = idsOf(item) + (card?.let { idsOf(it, continuing) } ?: emptyList())
         return remove(settings, watched, ids.distinct(), 1)
     }
@@ -82,14 +84,35 @@ object HistoryEdits {
     suspend fun clear(settings: SettingsStore, watched: WatchedStore): HistoryUndo {
         val continuing = settings.continueWatching.first()
         val finished = watched.history.first()
-        val ids = continuing.map { ProgressKeys.of(it.chatId, it.messageId) } + finished.map { it.key }
+        val ids = continuing.map { it.progressKey } + finished.map { it.key }
         val count = HomeRows.foldCopies(continuing).size + HomeRows.foldWatched(finished).size
         return remove(settings, watched, ids.distinct(), count)
     }
 
+    suspend fun markWatched(
+        settings: SettingsStore,
+        watched: WatchedStore,
+        item: MediaItem,
+        chatTitle: String,
+        now: Long = System.currentTimeMillis(),
+    ): HistoryUndo {
+        val continuing = settings.continueWatching.first()
+        val card = continuing.firstOrNull { it.progressKey == item.progressKey }
+        val own = idsOf(item)
+        val resume = settings.takeResume((own + (card?.let { idsOf(it, continuing) } ?: emptyList())).distinct())
+        val later = watched.watchLater.take(own)
+        val earlier = watched.takeMarks(own)
+        watched.markWatched(WatchedRecord.of(item, chatTitle, now, manual = true), copies = item.versions)
+        pushLater(settings, true)
+        val marked = (listOf(item) + item.versions).map { it.progressKey }.distinct()
+        return HistoryUndo(resume, earlier, later, 1, marked)
+    }
+
     /** Takes [ids] off Watch later. */
-    suspend fun removeLater(watched: WatchedStore, ids: Collection<String>, count: Int): HistoryUndo =
-        HistoryUndo(emptyMap(), emptyList(), watched.watchLater.take(ids), count)
+    suspend fun removeLater(watched: WatchedStore, ids: Collection<String>, count: Int): HistoryUndo {
+        val taken = watched.watchLater.take(ids)
+        return HistoryUndo(emptyMap(), emptyList(), taken, count)
+    }
 
     /** Empties Watch later, as the list shows it. */
     suspend fun clearLater(watched: WatchedStore): HistoryUndo {
@@ -99,10 +122,11 @@ object HistoryEdits {
 
     /** Puts back what [undo] took. Safe to call twice: what is there already stays. */
     suspend fun undo(settings: SettingsStore, watched: WatchedStore, undo: HistoryUndo) {
+        for (videoKey in undo.marked) watched.markUnwatchedKey(videoKey)
         settings.putBackResume(undo.resume)
         watched.putBackMarks(undo.marks)
         watched.watchLater.putBack(undo.later)
-        pushLater(settings, undo.resume.isNotEmpty())
+        pushLater(settings, !undo.isEmpty)
     }
 
     internal suspend fun pushLater(settings: SettingsStore, changed: Boolean) {

@@ -2085,7 +2085,7 @@ private fun ActiveDownloadCard(
     }
     val line = when (stage) {
         OfflineDownloads.Stage.Failed -> progress.failure.orEmpty()
-        OfflineDownloads.Stage.Queued -> listOfNotNull(
+        OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> listOfNotNull(
             if (place <= 0) s.downloadsNextInQueue else s.downloadsPlaceInQueue(place = place + 1),
             s.formatter.bytes(progress.totalBytes).takeIf { progress.totalBytes > 0 },
             // Only worth saying when an earlier attempt left something behind, since a queued
@@ -2195,7 +2195,7 @@ private fun ActiveDownloadCard(
                 OfflineDownloads.Stage.Offline, OfflineDownloads.Stage.NoWifi ->
                     PrimaryAction(s.commonPause, TmIcons.Pause, onPause)
                 // Nothing to pause that has not started. Cancel below fills the row on its own.
-                OfflineDownloads.Stage.Queued -> Unit
+                OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> Unit
                 // Fetched already; the move is short, and stopping it half way gains nothing.
                 OfflineDownloads.Stage.Moving -> Unit
             }

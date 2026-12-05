@@ -22,8 +22,10 @@ data class WatchedRecord(
     /** The file's name and its caption's first line, as [ResumeRecord.fileName] keeps them; null on an older line. */
     val fileName: String? = null,
     val caption: String? = null,
+    /** Provider-specific identity for non-Telegram media (e.g. TorBox). */
+    val identity: MediaIdentity? = null,
 ) {
-    val key: String get() = ProgressKeys.of(chatId, messageId)
+    val key: String get() = identity?.key ?: ProgressKeys.of(chatId, messageId)
 
     /**
      * The video this record stands for, made once and kept: what is read off its name (the copy
@@ -46,6 +48,7 @@ data class WatchedRecord(
         date = 0,
         fileName = fileName ?: title,
         caption = caption.orEmpty(),
+        identity = identity,
     )
 
     internal fun encode(): String = listOf(
@@ -78,15 +81,24 @@ data class WatchedRecord(
             manual = manual,
             fileName = item.fileName.ifBlank { null },
             caption = item.caption.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() },
+            identity = item.identity,
         )
 
         /** Rebuilds a record, or null for a line this build cannot trust. */
         internal fun decode(ids: String, encoded: String?): WatchedRecord? {
             if (encoded.isNullOrEmpty()) return null
-            val idParts = ids.split('_')
-            if (idParts.size != 2) return null
-            val chatId = idParts[0].toLongOrNull() ?: return null
-            val messageId = idParts[1].toLongOrNull() ?: return null
+            val parsedTorBox = if (ids.startsWith("torbox:")) MediaIdentity.parse(ids) as? MediaIdentity.TorBox else null
+            val chatId: Long
+            val messageId: Long
+            if (parsedTorBox != null) {
+                chatId = 0L
+                messageId = 0L
+            } else {
+                val idParts = ids.split('_')
+                if (idParts.size != 2) return null
+                chatId = idParts[0].toLongOrNull() ?: return null
+                messageId = idParts[1].toLongOrNull() ?: return null
+            }
             val parts = encoded.split(SEP)
             // A later build may append fields; everything up to here still reads the same.
             if (parts.size < FIELDS) return null
@@ -102,6 +114,7 @@ data class WatchedRecord(
                 durationSec = parts[6].toIntOrNull() ?: 0,
                 fileName = parts.getOrNull(7)?.takeIf { it.isNotBlank() },
                 caption = parts.getOrNull(8)?.takeIf { it.isNotBlank() },
+                identity = parsedTorBox,
             )
         }
     }

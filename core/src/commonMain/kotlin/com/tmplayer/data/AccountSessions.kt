@@ -169,11 +169,13 @@ object AccountSessions {
         return null
     }
 
-    /** Whether [session] is TMPlayer's: this device, or one signed in with this app's API id. */
+    /** Whether [session] is Veylora's: this device, or one signed in with this app's API id. */
     private fun ours(session: dev.g000sha256.tdl.dto.Session): Boolean {
         if (session.isCurrent) return true
         val apiId = Td.apiId
-        return if (apiId != 0) session.apiId == apiId else session.applicationName.orEmpty().contains("TMPlayer", ignoreCase = true)
+        if (apiId != 0) return session.apiId == apiId
+        val app = session.applicationName.orEmpty()
+        return app.contains("Veylora", ignoreCase = true) || app.contains("TMPlayer", ignoreCase = true)
     }
 }
 

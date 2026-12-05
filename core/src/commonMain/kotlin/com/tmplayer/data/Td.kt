@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -135,6 +136,10 @@ object Td {
      * Set by [logOut] and [restartSignIn], so the logout that follows is the viewer's own and not
      * Telegram's. Kept until the next sign in question, past any client a hung logout replaces.
      */
+    @Volatile
+    var databaseAtStart: Boolean? = null
+        private set
+
     @Volatile
     private var logOutAsked = false
 
@@ -291,14 +296,46 @@ object Td {
      */
     @Volatile
     private var currentPaths: Paths? = null
+
+    @Volatile
+    private var basePaths: Paths? = null
+
+    @Volatile
+    var sleepingCacheBytes: Long = 0L
+        internal set
+
     private lateinit var device: DeviceInfo
     private lateinit var credentials: Credentials
 
-    /** The API id this app signs in with, or 0 before [start]: how TMPlayer's own sessions are told apart. */
+    /** The API id this app signs in with, or 0 before [start]: how Veylora's own sessions are told apart. */
     val apiId: Int get() = if (::credentials.isInitialized) credentials.apiId else 0
 
-    /** The directories the running client was given, or null before [start]. */
+    /** The directories the running client was given (the open profile's), or null before [start]. */
     val paths: Paths? get() = currentPaths
+
+    fun databaseMarkerFor(folder: String?): String? = databaseDirOf(folder)?.let(DatabaseMarker::ensure)
+
+    fun databaseFromBeforeMarkers(folder: String?, marker: String): Boolean =
+        databaseDirOf(folder)?.let { DatabaseMarker.fromBeforeMarkers(it, marker) } == true
+
+    fun renewDatabaseMarker(): String? {
+        OfflineDownloads.newDatabase()
+        betweenDropAndRenew?.invoke()
+        val marker = databaseDirOf(Accounts.active.folder)?.let(DatabaseMarker::renew)
+        OfflineDownloads.dropRowsQuietly()
+        return marker
+    }
+
+    internal var betweenDropAndRenew: (() -> Unit)? = null
+
+    private fun databaseDirOf(folder: String?): File? =
+        basePaths?.let { AccountDirs.pathsFor(it, Profile(id = "db", folder = folder)).databaseDir }
+
+    val platformPaths: Paths? get() = basePaths
+
+    internal fun platformPathsForTest(paths: Paths?) {
+        basePaths = paths
+    }
 
     /**
      * Starts the client once per process; later calls are ignored. Each app supplies where TDLib
@@ -309,8 +346,11 @@ object Td {
             if (currentPaths != null) return
             this.device = device
             this.credentials = credentials
-            this.currentPaths = paths
+            this.basePaths = paths
+            this.currentPaths = AccountDirs.pathsFor(paths, Accounts.active)
         }
+        Accounts.book?.let { book -> scope.launch { Accounts.sweepOnceRegistered(book, paths) } }
+        AccountSwitcher.current()?.attach(scope)
         scope.launch { keepClientRunning() }
         scope.launch {
             // Held up on Telegram (ConnectAdvice.waiting), counted afresh by a retry but not by a
@@ -406,7 +446,8 @@ object Td {
      */
     suspend fun restart(newPaths: Paths, timeoutMs: Long = RESTART_TIMEOUT_MS) {
         check(currentPaths != null) { "Td.start has not been called" }
-        currentPaths = newPaths
+        basePaths = newPaths
+        currentPaths = AccountDirs.pathsFor(newPaths, Accounts.active)
         val before = _session.value?.generation
         val signal = closedSignal
         val td = current
@@ -423,11 +464,68 @@ object Td {
         }
     }
 
+    internal val sessionGeneration: Long? get() = _session.value?.generation
+
+    internal val generationsMade: Long get() = generation.get()
+
+    internal val sessions: StateFlow<TdSession?> get() = _session
+
+    internal suspend fun awaitSessionAfter(before: Long?) {
+        _session.first { it != null && it.generation != before }
+    }
+
+    internal suspend fun reopenFor(paths: Paths, onClosed: () -> Unit) {
+        val before = currentPaths ?: return
+        val td = synchronized(nextClientLock) {
+            currentPaths = paths
+            beforeNextClient = onClosed
+            current
+        }
+        try {
+            _sessionEnded.value = false
+            logOutAsked = false
+            databaseAtStart = null
+            methodAfterRestart = SignInMethod.Undecided
+            clientRetry?.let {
+                it.complete(Unit)
+                return
+            }
+            val close = closeRequest()
+            if (td != null) gate.withLock { perform(td, close) }
+        } catch (e: Throwable) {
+            undoReopen(before, onClosed)
+            throw e
+        }
+    }
+
+    @Volatile
+    internal var closeRequest: () -> AuthStep = { AuthReducer.close() }
+
+    internal fun undoReopen(before: Paths, hook: () -> Unit) {
+        synchronized(nextClientLock) {
+            if (beforeNextClient === hook) {
+                beforeNextClient = null
+                currentPaths = before
+            }
+        }
+    }
+
+    internal val pendingSwitchHook: (() -> Unit)? get() = synchronized(nextClientLock) { beforeNextClient }
+
+    private val nextClientLock = Any()
+
+    private var beforeNextClient: (() -> Unit)? = null
+
     private suspend fun clientLoop() = coroutineScope {
         while (isActive) {
             val closed = CompletableDeferred<Unit>()
-            val td = TdlClient.create()
-            current = td
+            val td = synchronized(nextClientLock) {
+                beforeNextClient?.let { hook ->
+                    beforeNextClient = null
+                    runCatching(hook).onFailure { e -> Logger.w(TAG, "switching the stores to the next profile failed", e) }
+                }
+                TdlClient.create().also { current = it }
+            }
             retiring = null
             _session.value = TdSession(td, generation.incrementAndGet())
             lastHandled = null
@@ -856,6 +954,8 @@ object Td {
             )
             return
         }
+        val binlog = File(paths.databaseDir, "td.binlog")
+        databaseAtStart = runCatching { binlog.isFile }.getOrDefault(false)
         val result = td.setTdlibParameters(
             useTestDc = false,
             databaseDirectory = paths.databaseDir.absolutePath,
@@ -1301,6 +1401,11 @@ object Td {
     suspend fun awaitConnectedSessionOrNull(timeoutMs: Long = CONNECT_TIMEOUT_MS): TdSession? =
         withTimeoutOrNull(timeoutMs) { awaitConnectedSession() }
 
+    suspend fun sessionFor(owner: AccountStamp, timeoutMs: Long = CONNECT_TIMEOUT_MS): TdSession? =
+        OwnedSessions.await(owner, mayAct = { OwnedSessions.mayAct(owner) }, ownerOf = { it.owner }, timeoutMs = timeoutMs) {
+            awaitConnectedSession()
+        }
+
     /**
      * When Telegram's flood wait expires, as a wall-clock stamp, or zero when nothing is waiting.
      *
@@ -1619,7 +1724,9 @@ object Td {
 
     suspend fun myId(): Long {
         cachedMyId.takeIf { it != 0L }?.let { return it }
-        val id = client.getMe().valueOrNull?.id ?: return 0L
+        val session = _session.value ?: return 0L
+        val id = session.client.getMe().valueOrNull?.id ?: return 0L
+        if (!session.isCurrent()) return 0L
         cachedMyId = id
         return id
     }
@@ -1686,8 +1793,10 @@ object Td {
      * What TMPlayer is allowed to keep on disk before the oldest of it starts going, measured
      * against the disk it is actually installed on. See [CacheShelf.ceiling].
      */
-    fun cacheCeilingBytes(): Long = currentPaths?.let { CacheShelf.ceiling(it.disk().totalBytes) }
-        ?: CacheShelf.MAX_CEILING_BYTES
+    fun cacheCeilingBytes(): Long = AccountRules.sharedCeiling(
+        currentPaths?.let { CacheShelf.ceiling(it.disk().totalBytes) } ?: CacheShelf.MAX_CEILING_BYTES,
+        sleepingCacheBytes,
+    )
 
     /** A month. Anything untouched for longer is not a cache, it is a leak. */
     private const val CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -1721,6 +1830,7 @@ object Td {
 class TdSession internal constructor(
     val client: TdlClient,
     val generation: Long,
+    val owner: AccountStamp = Accounts.stamp,
 ) {
     fun isCurrent(): Boolean = Td.isCurrent(this)
 }

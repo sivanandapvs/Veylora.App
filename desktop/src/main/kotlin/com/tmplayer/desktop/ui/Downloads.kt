@@ -1052,7 +1052,7 @@ private fun ActiveRow(state: ShellState, row: OfflineDownloads.Progress, onFreeU
             if (row.bytesPerSecond > 0) append("  ·  ").append(StreamStats.formatSpeed(row.bytesPerSecond))
             row.remainingSeconds?.let { append("  ·  ").append(StreamStats.formatEta(it)) }
         }
-        OfflineDownloads.Stage.Queued -> unfinishedAlso(s.downloadsQueued, row)
+        OfflineDownloads.Stage.Queued, OfflineDownloads.Stage.Yielding -> unfinishedAlso(s.downloadsQueued, row)
         OfflineDownloads.Stage.Paused -> unfinishedAlso(s.downloadsPaused, row)
         OfflineDownloads.Stage.Offline -> unfinishedAlso(s.downloadsWaitingConnection, row)
         OfflineDownloads.Stage.NoWifi -> unfinishedAlso(s.downloadsWaitingWifi, row)

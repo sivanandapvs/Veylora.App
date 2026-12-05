@@ -67,8 +67,12 @@ class FakeTreeProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         check()
-        val file = if (full && mode.contains('w')) File("/dev/full") else fileOf(DocumentsContract.getDocumentId(uri))
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
+        if (full && mode.contains('w')) {
+            val devFull = File("/dev/full")
+            if (devFull.exists()) return ParcelFileDescriptor.open(devFull, ParcelFileDescriptor.parseMode(mode))
+            throw FileNotFoundException("write failed: ENOSPC (No space left on device)")
+        }
+        return ParcelFileDescriptor.open(fileOf(DocumentsContract.getDocumentId(uri)), ParcelFileDescriptor.parseMode(mode))
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {

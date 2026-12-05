@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
  */
 suspend fun forgetAccount(context: Context, settings: SettingsStore, watchedStore: WatchedStore, deleteDownloads: Boolean) {
     runCatching { Td.clearMediaCache() }
+    runCatching { Td.renewDatabaseMarker() }
     if (deleteDownloads) {
         withContext(Dispatchers.IO) { runCatching { LocalDownloads.deleteAll(settings) } }
     }
@@ -33,6 +34,31 @@ suspend fun forgetAccount(context: Context, settings: SettingsStore, watchedStor
     runCatching { watchedStore.watchLater.clear() }
     // The bookmarks go with it, for the same reason.
     runCatching { BookmarkStore(context).clear() }
+    runCatching { com.tmplayer.data.SavedMessagesBackup.forgetFiles() }
+}
+
+/** Signing out of one profile (HX88) while other profiles may remain on the device. */
+suspend fun forgetProfile(
+    context: Context,
+    settings: SettingsStore,
+    watchedStore: WatchedStore,
+    deleteDownloads: Boolean,
+    last: Boolean,
+) {
+    if (last) {
+        forgetAccount(context, settings, watchedStore, deleteDownloads)
+        return
+    }
+    runCatching { Td.clearMediaCache() }
+    runCatching { Td.renewDatabaseMarker() }
+    if (deleteDownloads) {
+        withContext(Dispatchers.IO) { runCatching { LocalDownloads.deleteAll(settings) } }
+    }
+    runCatching { settings.clearAccountData(keepDownloads = !deleteDownloads) }
+    runCatching { watchedStore.clear() }
+    runCatching { watchedStore.watchLater.clear() }
+    runCatching { BookmarkStore(context).clear() }
+    runCatching { com.tmplayer.data.SavedMessagesBackup.forgetFiles() }
 }
 
 /**
