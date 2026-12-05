@@ -1,0 +1,20 @@
+Veylora integration progress | 2026-12-05
+Branch: feature/ott-home-upstream-sync (commit base 31d8b0f7 + docs update)
+Baseline: Veylora main b1490d5c (untouched) | Upstream TMPlayer main 92ef528db | Common ancestor b4e93bf95
+
+Implemented commits on feature/ott-home-upstream-sync:
+1. 9b475de3 - Integrated v3 gzip Saved Messages sync (SyncDocument, ResumeSync, SyncChannelScreen), multi-account profiles (AccountStore, AccountSwitcher, ProfileUnlock), strict MediaIdentity.TorBox isolation, SavedMessagesBackup, and Windows OkioStorage DataStore / CrashExits fixes.
+2. cf975ceb - Added split .z01/.z02/.zip multi-disk archive support (SplitZip, ZipEntries), 64-bit ZipHandoffProvider, and loopback HTTP Range 206 ExternalLoopbackServer handoff for >4 GB, split ZIP, and TorBox streams.
+3. 9831fcdc - Completed sequential multi-part MKV/MP4/AVI/TS playback (EpisodeSteps, aggregatePartProgress) across Telegram, TorBox (source, transferId), and offline Downloads with race-free track continuity.
+4. 9ff94576 - Implemented TV StorageOverview breakdown + low-space alert (FreeUpSpace), DownloadsScreen quick Watch/Artwork cache clears, expanded LowStorageWindow (64 MB..2 GB), and bitrate-aware RollingBufferCalculator + DefaultLoadControl integration.
+5. d4b496c4 - Restored/enhanced OTT Home: DiscoveryHeroCarousel TMDB fallback, MyContentSection + HomeCollections (8 real provider-aware collections), 12 stylized TMDB genre cards, switchable Top 10 This Week (All/Movies/TV Shows), Recommended for You, YourFavoritesSection, ContinueCardArt provider indicators, and Desktop My Content parity.
+6. 31d8b0f7 - Standardized Veylora OTT tokens across TorBoxActivity, shared SyncSystemBars(), localized Liquid AMOLED / Night Mode strings, interactive 5-preset AppearancePreview strip, and unified Phone + TV Profile Hub quick actions.
+
+Latest Verification (Windows offline environment):
+- :ui:jvmTest -> Passed (213 tests, 0 failures, 0 skipped across 35 suites)
+- :app:testDebugUnitTest -> Passed (435 tests, 0 failures, 4 skipped in CuelessMatroskaSeekTest across 86 suites)
+- :desktop:compileKotlin -> Passed (:desktop:test unrunnable offline due to uncached ui-test-junit4:1.12.2)
+- :core:jvmTest -> 2,199 tests, 5 failed, 18 skipped (4 Windows unprivileged symlink tests: WatchCacheRulesTest x1, CacheDirRenameTest x3; 1 load-contention ScaleCpuTest timing check that passed in isolated rerun in 32s)
+- :app:assembleDebug -> Passed (app-debug.apk: 97,339,471 bytes, SHA-256 5C9954E1F103A5FB2AC74B5346E59E649E8C6C6D752A3D8A983F806054793EA7)
+- :app:assembleRelease -> Release APK built, lintVitalRelease & R8 passed, signed and verified via apksigner (app-release.apk: 61,244,552 bytes, SHA-256 07A431568F01FA7893FCCE1783A5B72B6D0296674257DB72F29A9CC1E13F3029; prior APKs backed up in Build-Output/backup-pre-update/). Downstream task uploadSentryProguardMappingsRelease failed on unquoted space in Windows path 'C:\Users\Pvs Sivananda' / offline network.
+- Build prerequisites: keystore.properties present; local.properties (TG/TMDB/OMDb keys) and build/media3ext/nextlib AAR absent in checkout (Maven Central nextlib used).
