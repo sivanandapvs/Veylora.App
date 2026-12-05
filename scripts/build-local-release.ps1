@@ -66,8 +66,29 @@ $element = $output.elements | Where-Object { $_.filters.Count -eq 0 } | Select-O
 if (!$element) { throw 'Universal APK not found.' }
 $apk = Join-Path $metadata.DirectoryName $element.outputFile
 $badging = & (Join-Path $tools.FullName 'aapt.exe') dump badging $apk
-if ($LASTEXITCODE -ne 0 -or $badging[0] -cnotmatch "package: name='app\.veylora\.player'.*? versionName='([^']+)' ") { throw 'Unexpected APK package or version.' }
-$version = $Matches[1]
+if ($LASTEXITCODE -ne 0 -or $badging[0] -cnotmatch "package: name='app\.veylora\.player'.*? versionCode='(\d+)' versionName='([^']+)' ") {
+    throw 'Unexpected APK package or version.'
+}
+$versionCode = [long]$Matches[1]
+$version = $Matches[2]
+if ($versionCode -ne $element.versionCode -or $version -cne $element.versionName) {
+    throw 'APK version does not match release output metadata.'
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::OpenRead($apk)
+try {
+    $abis = @($archive.Entries.FullName | ForEach-Object {
+        if ($_ -match '^lib/([^/]+)/[^/]+\.so$') { $Matches[1] }
+    } | Sort-Object -Unique)
+    if ($abis.Count -eq 0) { throw 'No native libraries in the release APK.' }
+    foreach ($abi in $abis) {
+        foreach ($library in 'libtdjsonjava.so', 'libmedia3ext.so', 'libavcodec.so', 'libavutil.so', 'libswresample.so', 'libswscale.so') {
+            if (!$archive.GetEntry("lib/$abi/$library")) { throw "Missing release library $library for $abi." }
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
 $verification = & (Join-Path $tools.FullName 'apksigner.bat') verify --verbose --print-certs $apk
 if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
 $certLine = $verification | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest: ([a-fA-F0-9]+)$' } | Select-Object -First 1
@@ -80,4 +101,4 @@ Backup-ReleaseFile "$final.sha256"
 Copy-Item -LiteralPath $apk -Destination $final -Force
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $final).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$final.sha256", "$hash  $([IO.Path]::GetFileName($final))`n", [Text.Encoding]::ASCII)
-Write-Host "APK: $final`nVersion: $version`nRelease certificate verified: $expected`nSHA-256: $hash"
+Write-Host "APK: $final`nVersion: $version ($versionCode)`nNative ABIs: $($abis -join ', ')`nRelease certificate verified: $expected`nSHA-256: $hash"
