@@ -36,6 +36,20 @@ data class MetaCandidate(
     val date: String? = null,
 )
 
+enum class DiscoveryFeed(internal val path: String, internal val kind: MetaKind?) {
+    Weekly("trending/all/week", null),
+    TrendingMovies("trending/movie/week", MetaKind.Film),
+    TrendingShows("trending/tv/week", MetaKind.Show),
+    PopularMovies("movie/popular", MetaKind.Film),
+    PopularShows("tv/popular", MetaKind.Show),
+    Upcoming("movie/upcoming", MetaKind.Film),
+    Genre("discover/movie", MetaKind.Film),
+}
+
+data class DiscoveryTitle(val kind: MetaKind, val candidate: MetaCandidate, val rating: Double?)
+data class DiscoveryPage(val titles: List<DiscoveryTitle>, val page: Int, val totalPages: Int)
+data class DiscoveryGenre(val id: Int, val name: String)
+
 data class TmdbArtwork(val candidate: MetaCandidate, val posters: List<MetaPoster>, val backdrops: List<MetaPoster>)
 
 private fun enc(text: String): String = formEncode(text)
@@ -81,6 +95,40 @@ class TmdbApi(
     private val limiter: RateLimiter,
     private val userAgent: String,
 ) {
+    suspend fun discovery(
+        key: String, feed: DiscoveryFeed, language: String, page: Int, genre: Int?,
+    ): MetaReply<DiscoveryPage> {
+        val requestedPage = page.coerceIn(1, 500)
+        val filter = if (feed == DiscoveryFeed.Genre && genre != null) "&with_genres=$genre" else ""
+        return get(key, feed.path, "language=${enc(language)}&page=$requestedPage&include_adult=false$filter") { json ->
+            val titles = objects(json.optJSONArray("results")).mapNotNull { result ->
+                if (result.optBoolean("adult") || result.optInt("id") <= 0) return@mapNotNull null
+                val kind = feed.kind ?: when (result.optString("media_type")) {
+                    "movie" -> MetaKind.Film
+                    "tv" -> MetaKind.Show
+                    else -> return@mapNotNull null
+                }
+                val candidate = if (kind == MetaKind.Film) movieCandidate(result) else tvCandidate(result)
+                if (candidate.id.toIntOrNull()?.let { it > 0 } != true || candidate.names.firstOrNull().isNullOrBlank()) {
+                    return@mapNotNull null
+                }
+                val rating = result.optDouble("vote_average", Double.NaN)
+                    .takeIf { result.optInt("vote_count") > 0 && it in 0.0..10.0 }
+                DiscoveryTitle(kind, candidate, rating)
+            }.distinctBy { it.kind to it.candidate.id }
+            DiscoveryPage(titles, requestedPage, json.optInt("total_pages").coerceIn(0, 500))
+        }
+    }
+
+    suspend fun movieGenres(key: String, language: String): MetaReply<List<DiscoveryGenre>> =
+        get(key, "genre/movie/list", "language=${enc(language)}") { json ->
+            objects(json.optJSONArray("genres")).mapNotNull { result ->
+                val id = result.optInt("id")
+                val name = result.optString("name")
+                if (id > 0 && name.isNotBlank()) DiscoveryGenre(id, name) else null
+            }
+        }
+
     suspend fun searchMovie(key: String, query: String, year: Int?, language: String): MetaReply<List<MetaCandidate>> =
         get(key, "search/movie", "query=${enc(query)}&include_adult=false&language=$language" + (year?.let { "&year=$it" } ?: "")) { json ->
             results(json) { movieCandidate(it) }

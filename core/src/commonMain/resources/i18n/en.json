@@ -541,6 +541,23 @@
     "short_memory": "This device is short on memory",
     "short_storage": "This device is short on storage"
   },
+  "discovery": {
+    "top_ten": "Top 10 This Week",
+    "trending_movies": "Trending Movies",
+    "trending_shows": "Trending TV Shows",
+    "popular_movies": "Popular Movies",
+    "popular_shows": "Popular TV Shows",
+    "upcoming": "Upcoming Movies",
+    "genres": "Genres",
+    "movie": "Movie",
+    "tv": "TV Show",
+    "browse": "Browse",
+    "previous": "Previous",
+    "next": "Next",
+    "open_tmdb": "View on TMDB",
+    "error": "Could not load TMDB discovery",
+    "empty": "No titles found"
+  },
   "downloads": {
     "already_downloading": "Already downloading",
     "already_here": "{percent} already here",

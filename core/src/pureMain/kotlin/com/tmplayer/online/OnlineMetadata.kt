@@ -155,6 +155,40 @@ class OnlineMetadata(
         else -> tag
     }
 
+    private val discoveryMemory = LruMap<String, Pair<Long, DiscoveryPage>>(48)
+    private val genreMemory = LruMap<String, List<DiscoveryGenre>>(8)
+
+    suspend fun discover(feed: DiscoveryFeed, page: Int = 1, genre: Int? = null): DiscoveryPage? {
+        val settings = store.now
+        if (!settings.enabled) return null
+        val language = tmdbLanguage()
+        val key = activeKey(settings)
+        val cacheKey = "discovery:$language:$feed:$page:$genre:${print(key)}"
+        return lockFor(cacheKey).withLock {
+            val saved = discoveryMemory[cacheKey]
+            if (saved != null && now() - saved.first < 15 * 60_000L) return@withLock saved.second
+            if (!tmdbUsable(settings) || paused(MetaProvider.Tmdb)) return@withLock saved?.second
+            val reply = retrying { tmdb.discovery(key, feed, language, page, genre) }
+            if (trouble(MetaProvider.Tmdb, reply, key) != null) return@withLock saved?.second
+            (reply as? MetaReply.Ok)?.value?.also { discoveryMemory[cacheKey] = now() to it } ?: saved?.second
+        }
+    }
+
+    suspend fun movieGenres(): List<DiscoveryGenre> {
+        val settings = store.now
+        if (!settings.enabled) return emptyList()
+        val language = tmdbLanguage()
+        val key = activeKey(settings)
+        val cacheKey = "genres:$language:${print(key)}"
+        return lockFor(cacheKey).withLock {
+            genreMemory[cacheKey]?.let { return@withLock it }
+            if (!tmdbUsable(settings) || paused(MetaProvider.Tmdb)) return@withLock emptyList()
+            val reply = retrying { tmdb.movieGenres(key, language) }
+            if (trouble(MetaProvider.Tmdb, reply, key) != null) return@withLock emptyList()
+            (reply as? MetaReply.Ok)?.value.orEmpty().also { genreMemory[cacheKey] = it }
+        }
+    }
+
     // ---- lookups ------------------------------------------------------------------------------
 
     /** What is already known for [query] in memory, for the first frame. Never touches the disk or the network. */
@@ -1302,6 +1336,8 @@ class OnlineMetadata(
     fun purge() {
         cache.purge()
         memory.clear()
+        discoveryMemory.clear()
+        genreMemory.clear()
         extrasMemory.clear()
         seasonMemory.clear()
         logoMemory.clear()

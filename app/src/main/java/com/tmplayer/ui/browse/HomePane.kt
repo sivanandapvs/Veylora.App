@@ -192,6 +192,14 @@ internal fun HomePane(
 ) {
     val s = LocalStrings.current
     val touch = isTouch()
+    val online = com.tmplayer.online.OnlineMetadata.current
+    val metadataSettings = online?.settings?.collectAsState()?.value
+    val discovery = online?.takeIf { engine ->
+        metadataSettings?.enabled == true && engine.tmdbState(metadataSettings) in setOf(
+            com.tmplayer.online.TmdbState.AppKey, com.tmplayer.online.TmdbState.OwnKey,
+        )
+    }
+
     // On a phone the page runs up under the status bar (see LocalUnderStatusBar).
     val under = if (touch) LocalUnderStatusBar.current else 0.dp
     if (rows.isEmpty() && allOff) {
@@ -214,7 +222,7 @@ internal fun HomePane(
         if (!touch) LaunchedEffect(Unit) { if (mayTakeFocus()) runCatching { focus.requestFocus() } }
         return
     }
-    if (rows.isEmpty()) {
+    if (rows.isEmpty() && discovery == null) {
         LaunchedEffect(Unit) { HomeFirstPaint.markReady() }
         // Rows still being built: the page's heading over a blank page, not the first run's card.
         // A list of the chats' videos that never comes back gives way to the card after a while,
@@ -516,7 +524,7 @@ internal fun HomePane(
                             // is left under it (the favourites hint) but keeps the row whole, so the
                             // next Left or Right does not have to bring it back.
                             val lastKey = listed.lastOrNull()?.key
-                            if (lastKey != null && focusedSpot[0] == lastKey) {
+                            if (discovery == null && lastKey != null && focusedSpot[0] == lastKey) {
                                 val info = listState.layoutInfo
                                 val row = info.visibleItemsInfo.firstOrNull { it.key == lastKey } ?: return@onPreviewKeyEvent true
                                 val room = (row.offset - info.viewportStartOffset - barPx).coerceIn(0f, rowStep)
@@ -760,6 +768,7 @@ internal fun HomePane(
                         }
                     }
                 }
+                discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end) }
                 // Where the starred chats' rows would be, a card saying how to get them; otherwise a
                 // Home of Continue watching alone gives no clue that it could hold more. Never
                 // focusable: the remote has nothing to do here, and the way to star a chat is in

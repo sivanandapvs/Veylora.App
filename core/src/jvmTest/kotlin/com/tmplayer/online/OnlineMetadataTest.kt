@@ -92,6 +92,41 @@ class OnlineMetadataTest {
         )).toMediaItem()
 
     @Test
+    fun weeklyDiscoveryKeepsTmdbOrderAndOmitsPeopleAndUnratedScores() = runBlocking {
+        http.on("trending/all/week") {
+            """{"total_pages":3,"results":[
+                {"id":44,"media_type":"person","name":"Actor"},
+                {"id":12,"media_type":"tv","name":"Show","vote_average":7.5,"vote_count":20},
+                {"id":12,"media_type":"movie","title":"Movie","vote_average":9.0,"vote_count":0},
+                {"id":13,"media_type":"movie","title":"Another title","adult":true},
+                {"id":12,"media_type":"tv","name":"Duplicate"}
+            ]}"""
+        }
+        val metadata = metadata(lang = "fr-FR")
+        val results = (1..2).map { async { metadata.discover(DiscoveryFeed.Weekly) } }.map { it.await() }
+        assertEquals(results.first(), results.last())
+        val first = results.first()!!
+        assertEquals(listOf(MetaKind.Show, MetaKind.Film), first.titles.map { it.kind })
+        assertEquals(listOf(7.5, null), first.titles.map { it.rating })
+        assertEquals(3, first.totalPages)
+        assertEquals(1, http.count("trending/all/week"))
+        metadata.discover(DiscoveryFeed.Weekly, page = 2)
+        assertTrue(http.requests.any { it.url.contains("language=fr-FR&page=2") })
+    }
+
+    @Test
+    fun movieGenresAndDiscoveryUseTmdbIds() = runBlocking {
+        http.on("genre/movie/list") { """{"genres":[{"id":28,"name":"Action"}]}""" }
+        http.on("discover/movie") { bunnySearch }
+        val metadata = metadata()
+        val genre = metadata.movieGenres().single()
+        assertEquals(28, genre.id)
+        assertEquals("Action", genre.name)
+        assertEquals("10378", metadata.discover(DiscoveryFeed.Genre, genre = genre.id)?.titles?.single()?.candidate?.id)
+        assertTrue(http.requests.any { it.url.contains("with_genres=28") })
+    }
+
+    @Test
     fun torBoxConsidersBothNamesAndKeepsTheMatchAfterARename() = runBlocking {
         http.on("search/movie?query=Big+Buck+Bunny") { bunnySearch }
         http.on("search/movie?query=An+Unrelated+Filename") { """{"results":[]}""" }
