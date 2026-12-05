@@ -49,14 +49,14 @@ class ZipVideoDataSource(private val archiveFactory: DataSource.Factory) : DataS
         val archive = target.getQueryParameter("archive")?.let(Uri::parse) ?: throw IOException("ZIP archive URI missing")
         val offset = target.getQueryParameter("offset")?.toLongOrNull() ?: throw IOException("ZIP entry offset missing")
         val size = target.getQueryParameter("size")?.toLongOrNull() ?: throw IOException("ZIP entry size missing")
-        if (offset < 0 || size < 0 || dataSpec.position < 0 || dataSpec.position > size)
+        if (offset < 0 || size < 0 || size > Long.MAX_VALUE - offset || dataSpec.position < 0 || dataSpec.position > size)
             throw DataSourceException(androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
         remaining = if (dataSpec.length == C.LENGTH_UNSET.toLong()) size - dataSpec.position else minOf(dataSpec.length, size - dataSpec.position)
         if (remaining == 0L) { uri = target; return 0 }
         val opened = archiveFactory.createDataSource()
         try {
             listeners.forEach(opened::addTransferListener)
-            opened.open(DataSpec.Builder().setUri(archive).setPosition(Math.addExact(offset, dataSpec.position)).setLength(remaining).build())
+            opened.open(DataSpec.Builder().setUri(archive).setPosition(offset + dataSpec.position).setLength(remaining).build())
             source = opened
             uri = target
             return remaining

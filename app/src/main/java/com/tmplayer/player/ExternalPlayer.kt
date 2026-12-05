@@ -117,6 +117,10 @@ object ExternalPlayer {
             return null
         }
 
+        return chooserFor(uri, title, mimeType)
+    }
+
+    private fun chooserFor(uri: android.net.Uri, title: String, mimeType: String): Intent {
         val view = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mimeType.ifBlank { "video/*" })
             .putExtra(Intent.EXTRA_TITLE, title)
@@ -128,6 +132,19 @@ object ExternalPlayer {
         }
     }
 
+    internal fun handOverZip(context: Context, export: ZipHandoffProvider.Export, title: String): Handoff {
+        val uri = ZipHandoffProvider.register(context, export)
+        return startChooser(context, chooserFor(uri, title, export.mimeType))
+    }
+
+    private fun startChooser(context: Context, chooser: Intent): Handoff = runCatching {
+        context.startActivity(chooser)
+        Handoff.Started(caution = null)
+    }.getOrElse {
+        Log.w(TAG, "Nothing took the video", it)
+        Handoff.Refused(L.playerHandoffNoApp)
+    }
+
     /**
      * The handover for a download, whose file is in the Downloads folder and whole: no TDLib, and
      * nothing to warn about.
@@ -135,13 +152,7 @@ object ExternalPlayer {
     fun handOverFile(context: Context, path: String, title: String, mimeType: String = "video/*"): Handoff {
         val chooser = chooserFor(context, path, title, mimeType)
             ?: return Handoff.Refused(L.playerHandoffRefused)
-        return runCatching {
-            context.startActivity(chooser)
-            Handoff.Started(caution = null)
-        }.getOrElse {
-            Log.w(TAG, "Nothing took the video", it)
-            Handoff.Refused(L.playerHandoffNoApp)
-        }
+        return startChooser(context, chooser)
     }
 
     /**

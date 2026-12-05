@@ -23,6 +23,43 @@ import java.io.IOException
 class ZipVideoDataSourceTest {
     private val archive = byteArrayOf(9, 9, 1, 2, 3, 4, 5, 8, 8)
 
+    @Test fun externalEntryReadsAcrossAVolumeSeamAboveFourGiB() {
+        val seam = (1L shl 32) + 1_000
+        val reader = ZipEntryReader(ZipVideoEntry("film.mp4", 0, 10, seam, seam), listOf(seam, 10))
+        val out = ByteArray(6)
+        val reads = mutableListOf<Pair<Int, Long>>()
+        val read = reader.read(seam - 12, out.size, out) { index, position, target ->
+            reads += index to position
+            val count = target.remaining()
+            repeat(count) { target.put((index + 1).toByte()) }
+            count
+        }
+        assertEquals(6, read)
+        assertEquals(listOf(0 to seam - 2, 1 to 0L), reads)
+        assertArrayEquals(byteArrayOf(1, 1, 2, 2, 2, 2), out)
+        assertEquals(0, reader.read(seam, out.size, out) { _, _, _ -> error("Read past entry") })
+    }
+
+    @Test fun seekBeyondFourGiBKeepsTheFullOffset() {
+        val dataOffset = (1L shl 32) + 17
+        val seek = (1L shl 32) + 23
+        val size = seek + 1
+        val source = ZipVideoDataSource(DataSource.Factory {
+            object : DataSource by ByteArrayDataSource(byteArrayOf(42)) {
+                override fun open(dataSpec: DataSpec): Long {
+                    assertEquals(dataOffset + seek, dataSpec.position)
+                    assertEquals(1L, dataSpec.length)
+                    return 1L
+                }
+            }
+        })
+        val uri = zipVideoUri(Uri.parse("memory://archive"), ZipVideoEntry("film.mkv", 0, dataOffset, size, size))
+        assertEquals(1L, source.open(DataSpec.Builder().setUri(uri).setPosition(seek).build()))
+        source.close()
+        val invalid = zipVideoUri(Uri.parse("memory://archive"), ZipVideoEntry("film.mkv", 0, Long.MAX_VALUE, 2, 2))
+        assertThrows(IOException::class.java) { source.open(DataSpec(invalid)) }
+    }
+
     @Test fun `entry ranges stop at video end and seek across seam`() {
         // The piece factory uses the joined URI's requested part in the real implementation.
         val direct = ZipVideoDataSource(DataSource.Factory { ByteArrayDataSource(archive) })

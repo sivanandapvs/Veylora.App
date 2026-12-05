@@ -32,7 +32,7 @@ private fun ArchivesHeading(count: Int, noVideos: Boolean) {
         if (noVideos) {
             Text(L.browseNoPlayableVideos, style = MaterialTheme.typography.titleMedium, color = Tone.text)
         }
-        Text("Split ZIP archives ($count)", style = MaterialTheme.typography.bodyMedium, color = Tone.muted)
+        Text("ZIP archives ($count)", style = MaterialTheme.typography.bodyMedium, color = Tone.muted)
     }
 }
 
@@ -45,7 +45,7 @@ private fun ArchiveRow(file: ArchiveFile, onOpen: (ArchiveFile) -> Unit, modifie
     val size = file.sizeBytes.takeIf { it > 0 }?.let { Translator.messages.formatter.bytes(it) }
     TvChoiceRow(
         title = file.fileName.ifBlank { file.kind.label },
-        detail = if (file.kind == com.tmplayer.data.ArchiveKind.Zip && file.volume) "Open video inside split ZIP" else file.reason,
+        detail = if (com.tmplayer.data.SplitZip.canOpen(file)) "Open video inside ZIP" else file.reason,
         trailing = listOfNotNull(file.kind.label, size).joinToString(" · "),
         icon = TmIcons.Archive,
         modifier = modifier,

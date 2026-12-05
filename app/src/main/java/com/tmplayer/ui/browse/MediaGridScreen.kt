@@ -847,11 +847,11 @@ fun MediaGridScreen(
                             }
                     }
                     archiveItems(
-                        list.archives.filter { com.tmplayer.data.SplitZip.parse(it) != null },
+                        list.archives.filter(com.tmplayer.data.SplitZip::canOpen),
                         false,
                         if (feed.isEmpty()) firstItem else null,
                     ) { archive ->
-                        if (archive.kind == com.tmplayer.data.ArchiveKind.Zip && archive.volume) {
+                        if (com.tmplayer.data.SplitZip.canOpen(archive)) {
                             onPlay(
                                 MediaItem(
                                     archive.chatId, archive.messageId, archive.fileId, archive.fileName,

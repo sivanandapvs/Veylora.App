@@ -184,6 +184,12 @@
             android:authorities="${applicationId}.tvart"
             android:exported="true" />
 
+        <provider
+            android:name=".player.ZipHandoffProvider"
+            android:authorities="${applicationId}.zipvideo"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- Hands the downloaded update to the installer; nothing else is ever shared. -->
         <provider
             android:name="androidx.core.content.FileProvider"
