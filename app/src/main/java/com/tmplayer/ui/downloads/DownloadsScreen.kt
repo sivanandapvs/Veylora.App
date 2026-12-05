@@ -28,7 +28,10 @@ import com.tmplayer.ui.browse.BarOverflow
 import com.tmplayer.ui.browse.LocalTouchChrome
 import com.tmplayer.ui.browse.TouchChipStrip
 import com.tmplayer.ui.browse.TouchFilterChip
+import com.tmplayer.ui.browse.ScrollToTopOnReselect
+import com.tmplayer.ui.browse.TouchDestination
 import com.tmplayer.ui.browse.TouchPage
+import com.tmplayer.ui.browse.toTop
 import com.tmplayer.ui.browse.TouchPageSpec
 import com.tmplayer.ui.browse.VideoPosterThumb
 import com.tmplayer.ui.components.FloatingBackButton
@@ -2273,7 +2276,8 @@ private fun PhoneDownloads(
     } else {
         null
     }
-    TouchPage(TouchPageSpec(current = null, inProfile = true, hidden = picking, actions = actions))
+    TouchPage(TouchPageSpec(current = TouchDestination.Downloads, hidden = picking, actions = actions))
+    ScrollToTopOnReselect(TouchDestination.Downloads) { animate -> listState.toTop(animate) }
 
     val compact = rememberCompactChrome()
     val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()

@@ -132,7 +132,7 @@ import com.tmplayer.ui.theme.rememberReducedMotion
  * a button that opens the search over the page rather than a page of its own, and the profile
  * picture last, which opens [ProfilePopover] with the viewer's own lists and Settings.
  */
-internal enum class TouchDestination { Home, Chats }
+internal enum class TouchDestination(val slot: Int) { Home(0), Chats(1), Downloads(3) }
 
 /** The profile picture's place on the bar: after every [TouchDestination] and Search. */
 internal val PROFILE_SLOT = TouchDestination.entries.size + 1
@@ -142,7 +142,7 @@ internal val PROFILE_SLOT = TouchDestination.entries.size + 1
  * page behind it ([inProfile]: Favourites, History, Watch later, Downloads), or none.
  */
 internal fun barHighlightIndex(current: TouchDestination?, inProfile: Boolean = false): Int? =
-    current?.ordinal ?: if (inProfile) PROFILE_SLOT else null
+    current?.slot ?: if (inProfile) PROFILE_SLOT else null
 
 /**
  * What the floating bar and the popover behind the picture show and do, the same on every page
@@ -369,6 +369,7 @@ internal fun TouchNavHost(
                             onHome = retap(TouchDestination.Home, nav.onHome),
                             onChats = retap(TouchDestination.Chats, nav.onChats),
                             onSearch = nav.onSearch,
+                            onDownloads = retap(TouchDestination.Downloads, nav.onDownloads),
                             onProfile = { profileOpen = true },
                             searchShared = searchShared,
                             vertical = rail,
@@ -657,6 +658,7 @@ private fun FloatingBar(
     onHome: () -> Unit,
     onChats: () -> Unit,
     onSearch: () -> Unit,
+    onDownloads: () -> Unit,
     onProfile: () -> Unit,
     searchShared: Modifier,
     vertical: Boolean = false,
@@ -680,7 +682,11 @@ private fun FloatingBar(
     // with 6 dp around the highlight; the rail is as wide as the bar is tall plus its margins, so
     // it takes the bar's 32 dp corners rather than a full semicircle, which no button could follow.
     val barShape = if (vertical) RAIL_SHAPE else CircleShape
-    Box(outer, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(outer, contentAlignment = Alignment.Center) {
+        val slotCount = PROFILE_SLOT + 1
+        val buttonWidth = if (vertical) BUTTON_WIDTH else minOf(
+            BUTTON_WIDTH, (maxWidth - 12.dp - BAR_SPACING * (slotCount - 1)) / slotCount,
+        ).coerceAtLeast(0.dp)
         Box(
             Modifier
                 .then(if (vertical) Modifier.width(RAIL_WIDTH) else Modifier.height(BAR_HEIGHT))
@@ -695,7 +701,7 @@ private fun FloatingBar(
             // One highlight under the chosen page, sliding to the next one rather than blinking
             // off under one button and on under another, so the bar shows where the page went.
             val index = barHighlightIndex(current, inProfile)
-            val step = with(LocalDensity.current) { ((if (vertical) BUTTON_HEIGHT else BUTTON_WIDTH) + BAR_SPACING).toPx() }
+            val step = with(LocalDensity.current) { ((if (vertical) BUTTON_HEIGHT else buttonWidth) + BAR_SPACING).toPx() }
             // Where the highlight stands, in buttons from the start: sprung to the chosen one, or,
             // while Home and Chats are on screen, following the pager (sprung only the first time,
             // coming in from another page, then held to the finger).
@@ -726,7 +732,7 @@ private fun FloatingBar(
                         val along = (slot.value * step).roundToInt()
                         if (vertical) IntOffset(0, along) else IntOffset(along, 0)
                     }
-                    .size(BUTTON_WIDTH, BUTTON_HEIGHT)
+                    .size(buttonWidth, BUTTON_HEIGHT)
                     .graphicsLayer {
                         alpha = shown
                         // Stretched a little along the way while it springs to another button and
@@ -746,10 +752,11 @@ private fun FloatingBar(
                     .background(Tone.accent.copy(alpha = 0.16f)),
             )
             val buttons: @Composable () -> Unit = {
-                BarButton(TmIcons.Home, s.browseTabHome, current == TouchDestination.Home, onHome)
-                BarButton(TmIcons.Chats, s.browseTabChats, current == TouchDestination.Chats, onChats)
-                BarButton(TmIcons.Search, s.commonSearch, false, onSearch, role = Role.Button, modifier = searchShared)
-                ProfileButton(account, inProfile, badged, onProfile)
+                BarButton(TmIcons.Home, s.browseTabHome, current == TouchDestination.Home, onHome, buttonWidth)
+                BarButton(TmIcons.Chats, s.browseTabChats, current == TouchDestination.Chats, onChats, buttonWidth)
+                BarButton(TmIcons.Search, s.commonSearch, false, onSearch, buttonWidth, role = Role.Button, modifier = searchShared)
+                BarButton(TmIcons.Download, s.navDownloads, current == TouchDestination.Downloads, onDownloads, buttonWidth)
+                ProfileButton(account, inProfile, badged, onProfile, buttonWidth)
             }
             if (vertical) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(BAR_SPACING)) { buttons() }
@@ -763,7 +770,7 @@ private fun FloatingBar(
 
 /** The viewer's picture on the bar, which opens the popover of their own lists. */
 @Composable
-private fun ProfileButton(account: Account?, inProfile: Boolean, badged: Boolean, onProfile: () -> Unit) {
+private fun ProfileButton(account: Account?, inProfile: Boolean, badged: Boolean, onProfile: () -> Unit, buttonWidth: Dp) {
     val s = LocalStrings.current
     val reduced = rememberReducedMotion() || Motion.reduced
     val profilePress = remember { MutableInteractionSource() }
@@ -771,7 +778,7 @@ private fun ProfileButton(account: Account?, inProfile: Boolean, badged: Boolean
     com.tmplayer.ui.components.IconTip(s.navProfile) {
         Column(
             Modifier
-                .size(BUTTON_WIDTH, BUTTON_HEIGHT)
+                .size(buttonWidth, BUTTON_HEIGHT)
                 .pressScale(profilePress)
                 .clip(HIGHLIGHT_SHAPE)
                 .clickable(interactionSource = profilePress, indication = ripple(), role = Role.Button, onClick = onProfile)
@@ -835,13 +842,14 @@ private fun BarButton(
     label: String,
     chosen: Boolean,
     onClick: () -> Unit,
+    buttonWidth: Dp,
     role: Role = Role.Tab,
     modifier: Modifier = Modifier,
 ) {
     val press = remember { MutableInteractionSource() }
     Column(
         modifier
-            .size(BUTTON_WIDTH, BUTTON_HEIGHT)
+            .size(buttonWidth, BUTTON_HEIGHT)
             .pressScale(press)
             .clip(HIGHLIGHT_SHAPE)
             .clickable(interactionSource = press, indication = ripple(), role = role, onClick = onClick)
