@@ -70,6 +70,21 @@ object ResumeSyncDoc {
         durationSec = record.durationSec,
     )
 
+    fun telegramEntryOf(record: ResumeRecord): Entry? =
+        if (record.identity is MediaIdentity.TorBox || record.chatId == 0L ||
+            record.messageId == 0L || record.positionMs <= 0L
+        ) null else entryOf(record)
+
+    /** An absent local place cannot remove a newer place the device has never seen. */
+    fun tombsForMissing(remote: Doc, local: List<Entry>, observed: Map<String, Long>, now: Long): List<Tomb> {
+        val localKeys = local.mapTo(HashSet()) { it.key }
+        return remote.entries.mapNotNull { entry ->
+            val seenAt = observed[entry.key] ?: return@mapNotNull null
+            if (entry.key in localKeys || entry.updatedAt > seenAt || entry.updatedAt > now) return@mapNotNull null
+            Tomb(entry.chatId, entry.messageId, now)
+        }
+    }
+
     /**
      * [a] and [b] as one: for each video the newest place, a removal newer than a place taking it
      * away, removals older than [TOMB_DAYS] forgotten, and at most [MAX_ENTRIES] places kept.
@@ -108,7 +123,7 @@ object ResumeSyncDoc {
     fun decode(text: String?): Doc? {
         if (text == null || !text.trimStart().startsWith(TAG)) return null
         val start = text.indexOf('{')
-        if (start < 0) return Doc()
+        if (start < 0) return null
         return runCatching {
             val root = Json.parseToJsonElement(text.substring(start)).jsonObject
             if ((root.int("v") ?: 1) > VERSION) return null

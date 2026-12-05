@@ -52,7 +52,7 @@ object ResumeSync {
         pending?.cancel()
         pending = Background.scope.launch {
             delay(afterMs)
-            runCatching { sync(settings) }
+            sync(settings)
         }
     }
 
@@ -64,8 +64,7 @@ object ResumeSync {
      * phone opens at that point on the TV. Waits at most [PULL_TIMEOUT_MS]; never blocks playback.
      */
     suspend fun pullFor(settings: SettingsStore) {
-        if (!runCatching { settings.resumeSyncNow() }.getOrDefault(false)) return
-        kotlinx.coroutines.withTimeoutOrNull(PULL_TIMEOUT_MS) { runCatching { sync(settings, push = false) } }
+        kotlinx.coroutines.withTimeoutOrNull(PULL_TIMEOUT_MS) { sync(settings, push = false) }
     }
 
     /** Read, merge, take in, write back. */
@@ -75,43 +74,57 @@ object ResumeSync {
             val session = Td.awaitConnectedSessionOrNull() ?: return@withContext Outcome.NoConnection
             val td = session.client
             try {
-                val myId = Td.myId().takeIf { it != 0L } ?: return@withContext Outcome.NoConnection
+                val myId = td.getMe().valueOrNull?.id?.takeIf { it != 0L }
+                    ?: return@withContext Outcome.NoConnection
+                if (!session.isCurrent()) return@withContext Outcome.NoConnection
                 val saved = td.createPrivateChat(myId, false).valueOrNull?.id ?: myId
                 val message = find(td, saved, settings)
                 val remoteText = (message?.content as? MessageText)?.text?.text
-                val remote = ResumeSyncDoc.decode(remoteText) ?: ResumeSyncDoc.Doc()
+                val remote = ResumeSyncDoc.decode(remoteText)
+                    ?: if (message == null) ResumeSyncDoc.Doc() else return@withContext Outcome.Failed(L.commonTryAgain)
+                if (!session.isCurrent()) return@withContext Outcome.NoConnection
 
                 val now = System.currentTimeMillis()
                 val records = settings.continueWatching.first()
-                val local = records.map(ResumeSyncDoc::entryOf)
-                val localKeys = local.mapTo(HashSet()) { it.key }
-                // What this device wrote last time and no longer has: finished or removed here.
-                val tombs = settings.resumeSyncKeysNow().filter { it !in localKeys }.mapNotNull { key ->
-                    val (chat, msg) = key.split('_').takeIf { it.size == 2 } ?: return@mapNotNull null
-                    ResumeSyncDoc.Tomb(chat.toLongOrNull() ?: return@mapNotNull null, msg.toLongOrNull() ?: return@mapNotNull null, now)
-                }
+                val local = records.mapNotNull(ResumeSyncDoc::telegramEntryOf)
+                val tombs = ResumeSyncDoc.tombsForMissing(remote, local, settings.resumeSyncKeysNow(), now)
                 val merged = ResumeSyncDoc.merge(remote, ResumeSyncDoc.Doc(local, tombs), now)
 
                 // The other devices' places that are newer than this one's, read here so the
                 // file id is this device's own; a message that is gone is left out.
-                val byKey = records.associateBy { "${it.chatId}_${it.messageId}" }
+                val byKey = local.associateBy { it.key }
                 var received = 0
                 val repository = ChatRepository(td)
                 for (entry in merged.entries) {
                     val mine = byKey[entry.key]
                     if (mine != null && mine.updatedAt >= entry.updatedAt) continue
-                    val item = runCatching { repository.mediaItem(entry.chatId, entry.messageId) }.getOrNull() ?: continue
+                    val item = try {
+                        repository.mediaItem(entry.chatId, entry.messageId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    if (!session.isCurrent()) return@withContext Outcome.NoConnection
                     if (settings.importResume(entry, item.fileId)) received++
                 }
+                if (!session.isCurrent()) return@withContext Outcome.NoConnection
                 for (tomb in merged.tombs) settings.dropSyncedResume(tomb)
 
                 var wrote = false
                 if (push) {
                     val text = ResumeSyncDoc.encode(merged, L.settingsResumeSyncMessage)
                     if (text != remoteText) {
+                        if (!session.isCurrent()) return@withContext Outcome.NoConnection
                         wrote = write(td, saved, message, text, settings)
+                        if (!wrote) return@withContext Outcome.Failed(L.commonTryAgain)
                     }
-                    settings.setResumeSyncKeys(merged.entries.mapTo(HashSet()) { it.key })
+                    if (!session.isCurrent()) return@withContext Outcome.NoConnection
+                    // Remember only places this device can remove and that fit in the message.
+                    val available = settings.continueWatching.first().mapNotNull(ResumeSyncDoc::telegramEntryOf)
+                        .mapTo(HashSet()) { it.key }
+                    settings.setResumeSyncKeys(ResumeSyncDoc.decode(text)?.entries.orEmpty()
+                        .filter { it.key in available }.associate { it.key to it.updatedAt })
                 }
                 Outcome.Done(received, wrote)
             } catch (e: CancellationException) {

@@ -895,12 +895,17 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         prefs.edit { it[RESUME_SYNC_MESSAGE] = id }
     }
 
-    /** The videos ("chat_message") this device last wrote to the message, for telling what it removed since. */
-    suspend fun resumeSyncKeysNow(): Set<String> =
-        prefs.data.first()[RESUME_SYNC_KEYS].orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+    /** Places this device has seen in the remote document, with their observed timestamps. */
+    suspend fun resumeSyncKeysNow(): Map<String, Long> =
+        prefs.data.first()[RESUME_SYNC_KEYS].orEmpty().split(',').mapNotNull { record ->
+            val at = record.substringAfter(':', "").toLongOrNull() ?: return@mapNotNull null
+            record.substringBefore(':') to at
+        }.toMap()
 
-    suspend fun setResumeSyncKeys(keys: Set<String>) {
-        prefs.edit { it[RESUME_SYNC_KEYS] = keys.joinToString(",") }
+    suspend fun setResumeSyncKeys(keys: Map<String, Long>) {
+        prefs.edit { preferences ->
+            preferences[RESUME_SYNC_KEYS] = keys.entries.joinToString(",") { entry -> "${entry.key}:${entry.value}" }
+        }
     }
 
     /**
@@ -934,7 +939,7 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun dropSyncedResume(tomb: ResumeSyncDoc.Tomb) {
         prefs.edit { prefs ->
             val local = ResumeRecord.updatedAtOf(prefs[metaKey(tomb.chatId, tomb.messageId)]) ?: return@edit
-            if (local >= tomb.at) return@edit
+            if (local > tomb.at) return@edit
             prefs.remove(resumeKey(tomb.chatId, tomb.messageId))
             prefs.remove(durationKey(tomb.chatId, tomb.messageId))
             prefs.remove(metaKey(tomb.chatId, tomb.messageId))

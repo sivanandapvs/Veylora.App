@@ -30,6 +30,27 @@ class ResumeSyncDocTest {
     )
 
     @Test
+    fun missingLocalPlaceCannotDeleteAProgressUpdateItNeverSaw() {
+        val earlier = entry(1, now - 20)
+        val later = earlier.copy(updatedAt = now - 10)
+        val observed = mapOf(earlier.key to earlier.updatedAt)
+        assertTrue(ResumeSyncDoc.tombsForMissing(ResumeSyncDoc.Doc(listOf(later)), emptyList(), observed, now).isEmpty())
+        assertEquals(listOf(ResumeSyncDoc.Tomb(earlier.chatId, earlier.messageId, now)),
+            ResumeSyncDoc.tombsForMissing(ResumeSyncDoc.Doc(listOf(earlier)), emptyList(), observed, now))
+    }
+
+    @Test
+    fun onlyTelegramRecordsEnterTheLegacySyncDocument() {
+        val record = ResumeRecord(-100L, 24L, 1, "Title", "", 0, 0, 300_000, 900_000, now)
+        val torBox = MediaIdentity.TorBox(com.tmplayer.torbox.TorBoxSource.Torrents, 7, 24)
+        assertEquals(24L, ResumeSyncDoc.telegramEntryOf(record)?.messageId)
+        assertNull(ResumeSyncDoc.telegramEntryOf(record.copy(identity = torBox)))
+        assertNull(ResumeSyncDoc.telegramEntryOf(record.copy(chatId = 0L)))
+        assertNull(ResumeSyncDoc.decode(ResumeSyncDoc.TAG))
+        assertNull(ResumeSyncDoc.decode(ResumeSyncDoc.TAG + """ {"v":2}"""))
+    }
+
+    @Test
     fun `the newest place for a video wins, whichever device has it`() {
         val phone = ResumeSyncDoc.Doc(listOf(entry(1, at = now - 10, position = 900_000)))
         val tv = ResumeSyncDoc.Doc(listOf(entry(1, at = now - 500, position = 300_000), entry(2, at = now - 20)))
