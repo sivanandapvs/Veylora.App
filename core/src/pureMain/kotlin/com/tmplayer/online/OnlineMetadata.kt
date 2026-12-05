@@ -649,7 +649,7 @@ class OnlineMetadata(
             MetaProvider.Tmdb -> {
                 // Resolve the TVmaze identifier independently; a TMDB id is never a TVmaze id.
                 var mazeComplete = true
-                if (!query.anime && !paused(MetaProvider.TvMaze)) {
+                if (query.torBoxKey == null && !query.anime && !paused(MetaProvider.TvMaze)) {
                     when (val match = tvmazeLookup(query.showOnly())) {
                         is Outcome.Found -> {
                             val episode = retrying { tvmaze.episode(match.info.id, season, number) }
@@ -662,7 +662,7 @@ class OnlineMetadata(
                         Outcome.Blocked -> mazeComplete = false
                         Outcome.Nothing -> Unit
                     }
-                } else if (!query.anime) mazeComplete = false
+                } else if (query.torBoxKey == null && !query.anime) mazeComplete = false
                 val s = store.now
                 if (!tmdbUsable(s) || paused(MetaProvider.Tmdb)) return null to false
                 val key = activeKey(s)
