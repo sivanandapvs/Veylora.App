@@ -1206,9 +1206,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     private var subtitleLogLine: String? = null
     private var firstCuesLogged = false
 
-    /** What the track choice is filed under: the series name, or this video's own. */
+    /** What the track choice is filed under: the series or multi-part film name, else this video's own. */
     private val seriesKey: String
-        get() = MediaName.parse(mediaTitle).title.ifBlank { mediaTitle }
+        get() = EpisodeNeighbours.showOf(currentItem())?.takeIf { it.isNotBlank() }
+            ?: MediaName.parse(mediaTitle).title.ifBlank { mediaTitle }
 
     /** Where a speed picked for this video is remembered, and read back from. See [SpeedMemory]. */
     private val speedScopes: SpeedMemory.Scopes
@@ -1629,11 +1630,11 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         subtitleView.setApplyEmbeddedStyles(true)
         applySubtitleStyle()
 
-        if (fileId > 0) {
+        if (fileId > 0 || (cloudTorrentId >= 0 && cloudFileId >= 0)) {
             // Once for the activity: each follows the fields, so a video changed in place
             // ([continueUnseen]) is followed too.
             watchEpisodes()
-            observeDownload()
+            if (fileId > 0) observeDownload()
             observeConnectivity()
             startResumeHeartbeat()
         }
@@ -1735,6 +1736,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         cloudFileId = from.getLongExtra("torbox_file_id", -1L)
         cloudSource = com.tmplayer.torbox.TorBoxSource.entries.firstOrNull { it.name == from.getStringExtra("torbox_source") }
             ?: com.tmplayer.torbox.TorBoxSource.Torrents
+        cloudTransferName = from.getStringExtra("torbox_transfer_name").orEmpty()
         cloudUrl = null
         fileId = from.getIntExtra(EXTRA_FILE_ID, 0)
         pressedAt = from.getLongExtra(EXTRA_PRESSED_AT, 0L)
@@ -1805,6 +1807,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     private var cloudTorrentId = -1L
     private var cloudFileId = -1L
     private var cloudSource = com.tmplayer.torbox.TorBoxSource.Torrents
+    private var cloudTransferName = ""
     private var cloudUrl: String? = null
     private var cloudResumeKey: String? = null
     private var cloudOpening: Job? = null
@@ -1821,11 +1824,12 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 statusTitle.text = mediaTitle
                 showStatus(L.playerConnecting)
                 savable = false
-                autoplayNext = false
+                autoplayNext = runCatching { settings.autoplayNextNow() }.getOrDefault(true)
                 val key = withContext(Dispatchers.IO) {
                     com.tmplayer.torbox.TorBoxCredentials(this@PlayerActivity).read()
                 } ?: throw com.tmplayer.torbox.TorBoxFailure("auth")
                 val here = currentItem()
+                findEpisodes()
                 itemScope.launch {
                     onWatchedList = runCatching { watchedStore.isWatchedKey(here.progressKey) }.getOrDefault(false)
                 }
@@ -1848,8 +1852,11 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                         .stream(key, cloudTorrentId, cloudFileId, cloudSource)
                 }
                 videoScale = VideoScale.remembered(settings.videoScaleNow())
+                val partTracks = takeCarriedTrackChoice(seriesKey)
+                    ?: runCatching { settings.trackChoice(seriesKey) }.getOrDefault(TrackChoice())
+                tracks = partTracks
                 val prefs = settings.trackPreferencesNow()
-                trackPlan = TrackRules.plan(resumed, TrackChoice(), prefs, Translator.messages.tag)
+                trackPlan = TrackRules.plan(resumed, partTracks, prefs, Translator.messages.tag)
                 settingsSubtitlesPending = trackPlan.subtitleSource == TrackSource.Settings
                 downmixChoice = settings.downmixChoiceNow()
                 evenVolumeOn = settings.evenVolumeNow()
@@ -1991,7 +1998,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 if (hasMessage()) runCatching { settings.resumeRecord(chatId, messageId)?.state }.getOrNull() else null
             }
             val scaleRead = async { runCatching { VideoScale.remembered(settings.videoScaleNow()) }.getOrDefault(VideoScale.Fit) }
-            val tracksRead = async { runCatching { settings.trackChoice(seriesKey) }.getOrDefault(TrackChoice()) }
+            val tracksRead = async {
+                takeCarriedTrackChoice(seriesKey)
+                    ?: runCatching { settings.trackChoice(seriesKey) }.getOrDefault(TrackChoice())
+            }
             val trackPrefsRead = async { runCatching { settings.trackPreferencesNow() }.getOrDefault(TrackPreferences()) }
             val downmixRead = async { runCatching { settings.downmixChoiceNow() }.getOrNull() }
             val boostRead = async { runCatching { settings.volumeBoostNow() }.getOrDefault(false) }
@@ -2798,6 +2808,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         fileName = mediaFileName.ifBlank { mediaTitle },
         caption = mediaCaption,
         topicId = mediaTopicId,
+        torBoxTransferName = cloudTransferName,
         identity = activeIdentity(),
     )
 
@@ -4097,6 +4108,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         if (handingOver) return
         // The one ending: its place, the Watched list and the home screen row, as on the way out.
         saveResumePosition(leaving = true)
+        carryTrackChoiceToNext(seriesKey, tracks)
         // The service keeps the foreground while the new player opens.
         PlaybackService.setPlayWhenReady(true)
         holdFile(0)
@@ -4853,18 +4865,53 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         _episodes.value = EpisodeSteps(current = EpisodeNeighbours.tagOf(here))
 
         itemScope.launch {
-            if (chatId == 0L) return@launch
+            if (isTorBox()) {
+                val vault = com.tmplayer.torbox.TorBoxCredentials(this@PlayerActivity)
+                val key = withContext(Dispatchers.IO) { runCatching { vault.read() }.getOrNull() } ?: return@launch
+                val cloudItems = withContext(Dispatchers.IO) {
+                    com.tmplayer.torbox.TorBoxSource.entries.flatMap { source ->
+                        runCatching { vault.readLibrary(key, source)?.files.orEmpty() }
+                            .getOrDefault(emptyList())
+                            .filter { it.ready }
+                            .map { com.tmplayer.torbox.TorBoxMedia(it).toMediaItem() }
+                    }
+                }
+                if (cloudItems.isNotEmpty()) {
+                    _episodes.value = EpisodeNeighbours.around(here, cloudItems)
+                    refreshSessionMetadata()
+                }
+                return@launch
+            }
+            if (chatId == 0L) {
+                val localItems = withContext(Dispatchers.IO) {
+                    runCatching { settings.downloadsNow().map { it.toMediaItem() } }.getOrDefault(emptyList())
+                }
+                if (localItems.isNotEmpty()) {
+                    _episodes.value = EpisodeNeighbours.around(here, localItems)
+                    refreshSessionMetadata()
+                }
+                return@launch
+            }
             afterOpening()
-            val session = Td.awaitAuthorizedSession()
-            val repository = ChatRepository(session.client)
-            // In a group with topics the next episode is looked for in this video's own topic, or
-            // the plain listing below would step into whichever section posted last.
-            val topic = here.topicId.takeIf { it != 0 }
-                ?: runCatching { repository.topicOf(chatId, messageId) }.getOrDefault(0)
-            // A page at a time until both neighbours are found: an episode posted a page away
-            // from this one is still the next one.
-            val steps = EpisodeNeighbours.lookUp(here.copy(topicId = topic), show) { query, cursors ->
-                runCatching { repository.mediaPage(chatId, cursors, query = query, topicId = topic) }.getOrNull()
+            var steps = EpisodeSteps(current = EpisodeNeighbours.tagOf(here))
+            if (Td.connected.value) {
+                val session = Td.awaitAuthorizedSession()
+                val repository = ChatRepository(session.client)
+                // In a group with topics the next episode is looked for in this video's own topic, or
+                // the plain listing below would step into whichever section posted last.
+                val topic = here.topicId.takeIf { it != 0 }
+                    ?: runCatching { repository.topicOf(chatId, messageId) }.getOrDefault(0)
+                // A page at a time until both neighbours are found: an episode posted a page away
+                // from this one is still the next one.
+                steps = EpisodeNeighbours.lookUp(here.copy(topicId = topic), show) { query, cursors ->
+                    runCatching { repository.mediaPage(chatId, cursors, query = query, topicId = topic) }.getOrNull()
+                }
+            }
+            if (steps.next == null && steps.previous == null) {
+                val downloaded = withContext(Dispatchers.IO) {
+                    runCatching { settings.downloadsNow().map { it.toMediaItem() } }.getOrDefault(emptyList())
+                }
+                if (downloaded.isNotEmpty()) steps = EpisodeNeighbours.around(here, downloaded)
             }
             _episodes.value = steps
             refreshSessionMetadata()
@@ -5435,6 +5482,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         date = 0,
         fileName = mediaFileName.ifBlank { mediaTitle },
         caption = mediaCaption,
+        torBoxTransferName = cloudTransferName,
         identity = activeIdentity(),
     )
 
@@ -5469,6 +5517,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         // again before this screen was gone and stacked a second player that Back then landed on.
         if (handingOver) return
         handingOver = true
+        carryTrackChoiceToNext(seriesKey, tracks)
+        val keyForTracks = seriesKey
+        val trackSnapshot = tracks
+        App.backgroundScope.launch { runCatching { settings.setTrackChoice(keyForTracks, trackSnapshot) } }
         startActivity(
             intent(this, item, inChat).putExtra(
                 EXTRA_OUTSIDE_APP_TASK,
@@ -9632,14 +9684,34 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 added = "",
                 ready = true,
                 source = identity.source,
+                transferName = item.torBoxTransferName,
             )
             return cloudIntent(context, file)
                 .putExtra(EXTRA_TITLE, item.title)
                 .putExtra(EXTRA_FILE_NAME, name)
+                .putExtra("torbox_transfer_name", item.torBoxTransferName)
         }
 
-        fun intent(context: Context, picked: MediaItem, chatTitle: String = ""): Intent =
-            Intent(context, PlayerActivity::class.java).apply {
+        private var pendingPartTracks: Pair<String, TrackChoice>? = null
+
+        @Synchronized
+        internal fun carryTrackChoiceToNext(key: String, choice: TrackChoice) {
+            if (key.isNotBlank()) pendingPartTracks = key to choice
+        }
+
+        @Synchronized
+        internal fun takeCarriedTrackChoice(key: String): TrackChoice? {
+            val carried = pendingPartTracks ?: return null
+            if (carried.first != key) return null
+            pendingPartTracks = null
+            return carried.second
+        }
+
+        fun intent(context: Context, picked: MediaItem, chatTitle: String = ""): Intent {
+            if (picked.identity is com.tmplayer.data.MediaIdentity.TorBox) {
+                return cloudIntent(context, picked)
+            }
+            return Intent(context, PlayerActivity::class.java).apply {
                 // A Telegram copy (CP80) travels as the upload and a wish for that copy, so the
                 // player still knows the upload's file for the place, a download and its copies.
                 if (picked.playingQuality != 0) com.tmplayer.data.QualityWish.request(picked.chatId, picked.messageId, picked.playingQuality)
@@ -9688,5 +9760,6 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                     ).filter { it.isNotEmpty() }.joinToString("  ·  "),
                 )
             }
+        }
     }
 }

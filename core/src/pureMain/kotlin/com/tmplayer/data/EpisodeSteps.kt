@@ -93,7 +93,8 @@ object EpisodeNeighbours {
             .firstOrNull { parts -> parts.any { it.id == current.id } }
             ?: return null
         val at = pieces.indexOfFirst { it.id == current.id }
-        fun tag(index: Int) = EpisodeTag(code = L.gridPartNumber(index + 1))
+        val show = partShowTitle(pieces)
+        fun tag(index: Int) = EpisodeTag(code = L.gridPartNumber(index + 1), show = show)
         val previous = pieces.getOrNull(at - 1)
         val next = pieces.getOrNull(at + 1)
         return EpisodeSteps(
@@ -105,28 +106,105 @@ object EpisodeNeighbours {
         )
     }
 
+    private fun partShowTitle(pieces: List<MediaItem>): String =
+        pieces.firstOrNull()?.parsedName?.title?.takeIf { it.isNotBlank() } ?: ""
+
     private data class FilmPart(val title: String, val number: Int)
 
-    private val spacedPart = Regex("""^(.+?)\s+(?:part|pt)\.?\s+(\d{1,2})\.mkv$""", RegexOption.IGNORE_CASE)
+    private val spacedPart = Regex(
+        """^(.+?)[._\s-]+(?:part|pt|disc|disk|cd)[._\s]*0*(\d{1,2})(?:[._\s-]+(?:(?:\d{3,4}p|4k|uhd|hdr\d*|hdrip|bluray|bdrip|web[-.]?dl|webrip|x26[45]|h\.?26[45]|hevc|av1|aac|ddp?[\d.]*|ac3|dts|atmos|10bit)[._\s-]*)+)?\.(?:mkv|mp4|avi|webm|m4v|mov|ts|m2ts)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val partSeparators = Regex("""[._]+""")
+    private val partSpaces = Regex("""\s+""")
 
     private fun spacedFilmPart(item: MediaItem): FilmPart? {
         if (item.parsedName.isSeries || item.parsedName.extra != null ||
             VideoCorrections.current[item.id]?.let { it.separate || it.title != null } == true
         ) return null
-        val match = spacedPart.matchEntire(item.fileName) ?: return null
+        val match = spacedPart.matchEntire(item.fileName.trim()) ?: return null
         val number = match.groupValues[2].toInt().takeIf { it > 0 } ?: return null
-        return FilmPart(match.groupValues[1].trim(), number)
+        val cleanTitle = match.groupValues[1].replace(partSeparators, " ").replace(partSpaces, " ").trim()
+        if (cleanTitle.isEmpty()) return null
+        return FilmPart(cleanTitle, number)
+    }
+
+    private fun samePartContainer(a: MediaItem, b: MediaItem): Boolean {
+        val aBox = a.identity as? MediaIdentity.TorBox
+        val bBox = b.identity as? MediaIdentity.TorBox
+        if (aBox != null || bBox != null) {
+            return aBox != null && bBox != null && aBox.source == bBox.source && aBox.transferId == bBox.transferId
+        }
+        return a.chatId == b.chatId && a.topicId == b.topicId
+    }
+
+    /** Ordered contiguous parts for a multi-part film (`CD1/CD2` or `Part 1/Part 2`), or empty. */
+    fun partsOf(current: MediaItem, items: List<MediaItem>): List<MediaItem> {
+        val all = if (items.any { it.id == current.id }) items else items + current
+        val cdParts = SeriesShelf.arrange(all).asSequence()
+            .filterIsInstance<ShelfEntry.File>()
+            .flatMap { it.item.versions.ifEmpty { listOf(it.item) } }
+            .map { it.parts }
+            .firstOrNull { parts -> parts.size > 1 && parts.any { it.id == current.id } }
+        if (cdParts != null) return cdParts
+
+        val part = spacedFilmPart(current) ?: return emptyList()
+        val siblings = all.asSequence()
+            .filter { samePartContainer(current, it) }
+            .mapNotNull { item ->
+                val candidate = spacedFilmPart(item) ?: return@mapNotNull null
+                if (!candidate.title.equals(part.title, ignoreCase = true)) return@mapNotNull null
+                candidate.number to item
+            }.groupBy({ it.first }, { it.second })
+        fun itemAt(number: Int) = siblings[number]?.singleOrNull()
+        val maxContiguous = generateSequence(1) { it + 1 }.takeWhile { itemAt(it) != null }.lastOrNull() ?: 0
+        if (maxContiguous < 2 || part.number > maxContiguous) return emptyList()
+        return (1..maxContiguous).mapNotNull(::itemAt)
+    }
+
+    /** Aggregate position and duration across contiguous multi-part files (`Part 1`, `Part 2`, ...). */
+    data class MultiPartProgress(
+        val partIndex: Int,
+        val partCount: Int,
+        val aggregatePositionMs: Long,
+        val aggregateDurationMs: Long,
+    )
+
+    fun aggregatePartProgress(
+        parts: List<MediaItem>,
+        current: MediaItem,
+        currentPositionMs: Long,
+        currentDurationMs: Long = current.durationSec * 1000L,
+    ): MultiPartProgress? {
+        if (parts.size < 2) return null
+        val index = parts.indexOfFirst { it.id == current.id || it.progressKey == current.progressKey }
+        if (index < 0) return null
+        val pos = currentPositionMs.coerceAtLeast(0L)
+        var beforeMs = 0L
+        var totalMs = 0L
+        parts.forEachIndexed { i, item ->
+            val partDur = if (i == index && currentDurationMs > 0L) currentDurationMs else (item.durationSec * 1000L).coerceAtLeast(0L)
+            if (i < index) beforeMs += partDur
+            totalMs += partDur
+        }
+        return MultiPartProgress(
+            partIndex = index,
+            partCount = parts.size,
+            aggregatePositionMs = (beforeMs + pos).let { if (totalMs > 0L) it.coerceAtMost(totalMs) else it },
+            aggregateDurationMs = totalMs,
+        )
     }
 
     /**
      * A terminal "Part 2" by itself can be a film's name. Require exact sibling filenames in the
-     * same chat and topic, with a contiguous sequence from Part 1, before using it for autoplay.
+     * same container (Telegram chat/topic, TorBox transfer, or Downloads), with a contiguous sequence
+     * from Part 1, before using it for autoplay.
      */
     private fun spacedPartsAround(current: MediaItem, items: List<MediaItem>): EpisodeSteps? {
-        if (current.chatId == 0L || current.identity is MediaIdentity.TorBox) return null
+        if (current.chatId == 0L && current.identity !is MediaIdentity.TorBox && items.none { it.id != current.id }) return null
         val part = spacedFilmPart(current) ?: return null
         val siblings = items.asSequence()
-            .filter { it.chatId == current.chatId && it.topicId == current.topicId }
+            .filter { samePartContainer(current, it) }
             .mapNotNull { item ->
                 val candidate = spacedFilmPart(item) ?: return@mapNotNull null
                 if (!candidate.title.equals(part.title, ignoreCase = true)) {
@@ -139,7 +217,7 @@ object EpisodeNeighbours {
         val previous = itemAt(part.number - 1)
         val next = itemAt(part.number + 1)
         if (previous == null && next == null) return EpisodeSteps()
-        fun tag(number: Int) = EpisodeTag(code = L.gridPartNumber(number))
+        fun tag(number: Int) = EpisodeTag(code = L.gridPartNumber(number), show = part.title)
         return EpisodeSteps(previous, next, tag(part.number), previous?.let { tag(part.number - 1) },
             next?.let { tag(part.number + 1) })
     }

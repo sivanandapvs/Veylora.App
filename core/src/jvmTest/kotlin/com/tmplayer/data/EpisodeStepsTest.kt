@@ -222,4 +222,42 @@ class EpisodeStepsTest {
         assertNull(EpisodeNeighbours.showOf(film))
         assertEquals("Harbour Notes", EpisodeNeighbours.showOf(video("Harbour.Notes.S01E02.mkv")))
     }
+
+    @Test
+    fun `torbox and downloads multi-part mkv mp4 pt and disc files advance sequentially and compute aggregate progress`() {
+        val tb1 = MediaItem(
+            chatId = 0L, messageId = 0L, fileId = 0, title = "Dune Part 1", sizeBytes = 4_000L,
+            durationSec = 3600, mimeType = "video/x-matroska", thumbnailFileId = 0, miniThumbnail = null,
+            date = 1, fileName = "Dune.Part.1.2160p.HEVC.mkv",
+            identity = MediaIdentity.TorBox(com.tmplayer.torbox.TorBoxSource.Torrents, 77L, 1L),
+        )
+        val tb2 = MediaItem(
+            chatId = 0L, messageId = 0L, fileId = 0, title = "Dune Part 2", sizeBytes = 3_500L,
+            durationSec = 3000, mimeType = "video/x-matroska", thumbnailFileId = 0, miniThumbnail = null,
+            date = 2, fileName = "Dune.Part.2.2160p.HEVC.mkv",
+            identity = MediaIdentity.TorBox(com.tmplayer.torbox.TorBoxSource.Torrents, 77L, 2L),
+        )
+        val otherTorrent = MediaItem(
+            chatId = 0L, messageId = 0L, fileId = 0, title = "Dune Part 3", sizeBytes = 1_000L,
+            durationSec = 1000, mimeType = "video/x-matroska", thumbnailFileId = 0, miniThumbnail = null,
+            date = 3, fileName = "Dune.Part.3.2160p.HEVC.mkv",
+            identity = MediaIdentity.TorBox(com.tmplayer.torbox.TorBoxSource.Torrents, 88L, 3L),
+        )
+        val tbSteps = EpisodeNeighbours.around(tb1, listOf(tb2, otherTorrent))
+        assertEquals(tb2.id, tbSteps.next?.id)
+        assertEquals("Dune", EpisodeNeighbours.showOf(tb1))
+
+        val ordered = EpisodeNeighbours.partsOf(tb2, listOf(tb1, tb2, otherTorrent))
+        assertEquals(listOf(tb1.id, tb2.id), ordered.map { it.id })
+        val aggregate = EpisodeNeighbours.aggregatePartProgress(ordered, tb2, currentPositionMs = 600_000L)!!
+        assertEquals(1, aggregate.partIndex)
+        assertEquals(2, aggregate.partCount)
+        assertEquals(4_200_000L, aggregate.aggregatePositionMs)
+        assertEquals(6_600_000L, aggregate.aggregateDurationMs)
+
+        val mp4Pt1 = video("Extended_Cut_pt.1.mp4").copy(chatId = 0L)
+        val mp4Pt2 = video("Extended_Cut_pt.2.mp4").copy(chatId = 0L)
+        val localSteps = EpisodeNeighbours.around(mp4Pt1, listOf(mp4Pt1, mp4Pt2))
+        assertEquals(mp4Pt2.id, localSteps.next?.id)
+    }
 }
