@@ -24,8 +24,37 @@ try {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $expected = ([BitConverter]::ToString($sha.ComputeHash($cert.RawData))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose(); $cert.Dispose() }
 } finally { Remove-Item Env:VEYLORA_LOCAL_STORE_PASSWORD -ErrorAction SilentlyContinue }
+# Use the app's existing developer-key sources and report only the names of missing settings.
+$local = @{}
+$localPath = Join-Path $repo 'local.properties'
+if (Test-Path -LiteralPath $localPath) {
+    Get-Content -LiteralPath $localPath | ForEach-Object {
+        if ($_ -match '^\s*(TG_API_ID|TG_API_HASH|TMDB_API_KEY|OMDB_API_KEY)\s*[=:]\s*(.*?)\s*$') {
+            $local[$Matches[1]] = $Matches[2]
+        }
+    }
+}
+$missing = @('TG_API_ID', 'TG_API_HASH', 'TMDB_API_KEY') | Where-Object {
+    [string]::IsNullOrWhiteSpace($local[$_]) -and
+        [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_))
+}
+if ($missing) { throw "Production API configuration missing: $($missing -join ', ')." }
+
+function Backup-ReleaseFile([string]$path) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')
+    Copy-Item -LiteralPath $path -Destination "$path.$stamp.bak" -ErrorAction Stop
+}
+
+# Preserve Gradle's previous release before it writes to the same output directory.
+$apkOutput = Join-Path $repo 'app/build/outputs/apk'
+if (Test-Path -LiteralPath $apkOutput) {
+    Get-ChildItem -LiteralPath $apkOutput -Recurse -File -Filter '*.apk' |
+        Where-Object { $_.DirectoryName -match '[\\/]release(?:[\\/]|$)' } |
+        ForEach-Object { Backup-ReleaseFile $_.FullName }
+}
 Push-Location $repo
-try { & $wrapper ':app:assembleRelease' '--no-daemon' '-x' ':app:uploadSentryProguardMappingsRelease'; if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' } } finally { Pop-Location }
+try { & $wrapper ':app:assembleRelease' '-PtmRequireMedia3ext=true' '--no-daemon' '-x' ':app:uploadSentryProguardMappingsRelease'; if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' } } finally { Pop-Location }
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
 if (!$sdk) { throw 'Android SDK location is not configured.' }
 $tools = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory | Sort-Object Name -Descending | Where-Object { (Test-Path (Join-Path $_.FullName 'apksigner.bat')) -and (Test-Path (Join-Path $_.FullName 'aapt.exe')) } | Select-Object -First 1
@@ -46,6 +75,8 @@ if (!$certLine -or $certLine -notmatch '^Signer #1 certificate SHA-256 digest: (
 $destination = Join-Path $env:USERPROFILE 'Veylora-Builds'
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $final = Join-Path $destination "Veylora-$version-universal.apk"
+Backup-ReleaseFile $final
+Backup-ReleaseFile "$final.sha256"
 Copy-Item -LiteralPath $apk -Destination $final -Force
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $final).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$final.sha256", "$hash  $([IO.Path]::GetFileName($final))`n", [Text.Encoding]::ASCII)
