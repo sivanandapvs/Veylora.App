@@ -163,6 +163,52 @@ class ZipEntriesTest {
         assertFailsWith<IOException> { resolve(bytes) }
     }
 
+    @Test fun `multi-disk z01 and zip archive maps entry and central directory across diskStarts`() {
+        val entryName = "Movie.mkv".toByteArray(Charsets.UTF_8)
+        val payload = byteArrayOf(11, 22, 33, 44, 55, 66)
+        val localHeader = ByteArray(30 + entryName.size)
+        fun put(target: ByteArray, at: Int, value: Long, length: Int) {
+            for (i in 0 until length) target[at + i] = (value ushr (8 * i)).toByte()
+        }
+        put(localHeader, 0, 0x04034b50L, 4)
+        put(localHeader, 14, 0x12345678L, 4)
+        put(localHeader, 18, payload.size.toLong(), 4)
+        put(localHeader, 22, payload.size.toLong(), 4)
+        put(localHeader, 26, entryName.size.toLong(), 2)
+        entryName.copyInto(localHeader, 30)
+
+        // Disk 0 (.z01) holds local header + first 3 bytes; Disk 1 (.zip) holds remaining 3 bytes + CD + EOCD.
+        val disk0 = localHeader + payload.copyOfRange(0, 3)
+        val disk1Prefix = payload.copyOfRange(3, payload.size)
+
+        val cd = ByteArray(46 + entryName.size)
+        put(cd, 0, 0x02014b50L, 4)
+        put(cd, 16, 0x12345678L, 4)
+        put(cd, 20, payload.size.toLong(), 4)
+        put(cd, 24, payload.size.toLong(), 4)
+        put(cd, 28, entryName.size.toLong(), 2)
+        put(cd, 34, 0L, 2) // starts on disk 0 (.z01)
+        put(cd, 42, 0L, 4) // offset 0 on disk 0
+        entryName.copyInto(cd, 46)
+
+        val eocd = ByteArray(22)
+        put(eocd, 0, 0x06054b50L, 4)
+        put(eocd, 4, 1L, 2) // this disk = 1 (.zip)
+        put(eocd, 6, 1L, 2) // cd start disk = 1 (.zip)
+        put(eocd, 8, 1L, 2) // entries on last disk
+        put(eocd, 10, 1L, 2) // total entries
+        put(eocd, 12, cd.size.toLong(), 4)
+        put(eocd, 16, disk1Prefix.size.toLong(), 4) // cd offset inside disk 1
+
+        val joined = disk0 + disk1Prefix + cd + eocd
+        val resolved = ZipEntries.video(joined.size.toLong(), listOf(0L, disk0.size.toLong())) { offset, length ->
+            joined.copyOfRange(offset.toInt(), offset.toInt() + length)
+        }
+        assertEquals("Movie.mkv", resolved.name)
+        assertEquals(localHeader.size.toLong(), resolved.dataOffset)
+        assertEquals(payload.size.toLong(), resolved.size)
+    }
+
     private fun ByteArray.indexOfSequence(needle: ByteArray, from: Int = 0, before: Int = size): Int =
         (from..(before - needle.size)).first { i -> needle.indices.all { this[i + it] == needle[it] } }
 }

@@ -55,8 +55,8 @@ private fun ArchiveRow(file: ArchiveFile, onOpen: (ArchiveFile) -> Unit, modifie
 
 /** One row per archive, led by its first known volume for a stable playback identity. */
 private fun displayArchives(archives: List<ArchiveFile>): List<ArchiveFile> =
-    archives.groupBy { file -> com.tmplayer.data.SplitZip.parse(file)?.key ?: (file.chatId to file.messageId) }
-        .values.map { group -> group.minBy { com.tmplayer.data.SplitZip.parse(it)?.number ?: Int.MAX_VALUE } }
+    archives.groupBy(com.tmplayer.data.SplitZip::groupKey)
+        .values.map { group -> group.minBy(com.tmplayer.data.SplitZip::orderNumber) }
 
 /** The archives as full width grid lines; [first] goes on the first when there is nothing above. */
 internal fun LazyGridScope.archiveItems(

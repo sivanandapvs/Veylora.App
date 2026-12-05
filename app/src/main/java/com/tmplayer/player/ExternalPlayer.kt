@@ -137,6 +137,38 @@ object ExternalPlayer {
         return startChooser(context, chooserFor(uri, title, export.mimeType))
     }
 
+    /** Hands a ranged HTTP stream URL (`http://127.0.0.1:...` or cloud HTTPS URL) to another app. */
+    fun handOverUrl(context: Context, url: String, title: String, mimeType: String = "video/*"): Handoff {
+        val parsed = runCatching { android.net.Uri.parse(url) }.getOrNull()
+            ?: return Handoff.Refused(L.playerHandoffRefused)
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(parsed, mimeType.ifBlank { "video/*" })
+            .putExtra(Intent.EXTRA_TITLE, title)
+        val chooser = Intent.createChooser(view, L.playerOpenWith).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startChooser(context, chooser)
+    }
+
+    /**
+     * Hands a ZIP video via loopback HTTP `Range` first so >4 GB entries and split archives can
+     * initialize both video and audio decoders cleanly; falls back to `content://` for local ZIPs
+     * if nothing handles HTTP video URIs.
+     */
+    internal fun handOverZipStream(
+        context: Context,
+        streamUrl: String?,
+        mimeType: String,
+        export: ZipHandoffProvider.Export?,
+        title: String,
+    ): Handoff {
+        if (!streamUrl.isNullOrBlank()) {
+            val outcome = handOverUrl(context, streamUrl, title, mimeType)
+            if (outcome is Handoff.Started || export == null) return outcome
+        }
+        return if (export != null) handOverZip(context, export, title) else Handoff.Refused(L.playerHandoffRefused)
+    }
+
     private fun startChooser(context: Context, chooser: Intent): Handoff = runCatching {
         context.startActivity(chooser)
         Handoff.Started(caution = null)

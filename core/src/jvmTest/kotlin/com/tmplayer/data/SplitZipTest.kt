@@ -27,4 +27,36 @@ class SplitZipTest {
         assertEquals(listOf(2), group.duplicates)
         assertTrue(SplitZip.group(SplitZip.parse(file(1, 1, "a.zip.001"))!!, listOf(file(1, 2, "a.zip.002"))).complete)
     }
+
+    @Test fun `multi-disk z01 z02 zip volumes parse, pair in order, and compute disk starts`() {
+        val z01 = ArchiveFile(1, 10, 10, "Film.z01", 1_000, 0, ArchiveKind.Zip, true)
+        val z02 = ArchiveFile(1, 11, 11, "Film.z02", 800, 0, ArchiveKind.Zip, true)
+        val tail = ArchiveFile(1, 12, 12, "Film.zip", 450, 0, ArchiveKind.Zip, true)
+
+        val parsed = SplitZip.parse(z01)!!
+        assertTrue(parsed.multiDisk)
+        assertEquals(1, parsed.number)
+        assertEquals(SplitZip.groupKey(z01), SplitZip.groupKey(tail))
+
+        val archive = SplitZip.resolve(tail, listOf(z02, z01))!!
+        assertTrue(archive.multiDisk)
+        assertTrue(archive.complete)
+        assertEquals(listOf("Film.z01", "Film.z02", "Film.zip"), archive.volumes.map { it.file.fileName })
+        assertEquals(listOf(0L, 1_000L, 1_800L), archive.diskStarts(archive.volumes.map { it.file.sizeBytes }))
+
+        val missingPart = SplitZip.group(parsed, listOf(tail))
+        assertTrue(missingPart.complete)
+        val missingSecond = SplitZip.group(parsed, listOf(z02.copy(fileName = "Film.z03"), tail))
+        assertEquals(listOf(2), missingSecond.missing)
+        assertFalse(missingSecond.complete)
+
+        val missingTail = SplitZip.group(parsed, listOf(z02))
+        assertTrue(missingTail.missingTail)
+        assertFalse(missingTail.complete)
+
+        val standalone = SplitZip.resolve(tail, emptyList())!!
+        assertFalse(standalone.multiDisk)
+        assertTrue(standalone.complete)
+        assertEquals(listOf("Film.zip"), standalone.volumes.map { it.file.fileName })
+    }
 }

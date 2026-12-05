@@ -3,6 +3,7 @@ package com.tmplayer.player
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -54,6 +55,15 @@ class ZipHandoffProvider : ContentProvider() {
         return openProxy(requireNotNull(context), export)
     }
 
+    /** Declares the exact 64-bit entry length so external players can seek past 4 GB cleanly. */
+    override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
+        val export = find(uri) ?: throw FileNotFoundException()
+        if (mode != "r" || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || export.entry.size <= 0L) {
+            throw FileNotFoundException()
+        }
+        return AssetFileDescriptor(openFile(uri, mode), 0L, export.entry.size)
+    }
+
     override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
         throw UnsupportedOperationException()
@@ -63,7 +73,8 @@ class ZipHandoffProvider : ContentProvider() {
     internal data class Export(
         val entry: ZipVideoEntry,
         val volumes: List<Pair<Uri, Long>>,
-        val session: TdSession,
+        val session: TdSession? = null,
+        val isActive: () -> Boolean = { session?.isCurrent() == true },
     ) {
         val name = entry.name.substringAfterLast('/').substringAfterLast('\\')
         val mimeType = streamType("", name) ?: "video/*"
@@ -84,7 +95,7 @@ class ZipHandoffProvider : ContentProvider() {
         @Synchronized
         private fun find(uri: Uri): Export? {
             val token = uri.pathSegments.firstOrNull() ?: return null
-            return exports[token]?.takeIf { it.session.isCurrent() && uri.pathSegments.getOrNull(1) == it.name }
+            return exports[token]?.takeIf { it.isActive() && uri.pathSegments.getOrNull(1) == it.name }
         }
 
         private val worker by lazy {

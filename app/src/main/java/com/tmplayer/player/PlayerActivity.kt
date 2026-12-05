@@ -5041,12 +5041,25 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     /** Selected video inside a raw split ZIP; the joined archive itself is never a media item. */
     private var zipVideoSource: android.net.Uri? = null
 
-    private data class ZipHandoff(val export: ZipHandoffProvider.Export, val messageIds: List<Long>)
+    private data class ZipHandoff(
+        val export: ZipHandoffProvider.Export?,
+        val uri: android.net.Uri,
+        val mimeType: String,
+        val fileName: String,
+        val size: Long,
+        val session: com.tmplayer.data.TdSession,
+        val messageIds: List<Long>,
+    )
     private var zipHandoff: ZipHandoff? = null
+    private val externalLoopback = ExternalLoopbackServer()
 
     private fun canOpenInAnotherApp(): Boolean =
-        savable == true && if (zipVideoSource != null) zipHandoff != null
-        else !com.tmplayer.data.SplitZip.canOpen(currentArchive())
+        if (cloudTorrentId >= 0) {
+            cloudUrl != null && com.tmplayer.torbox.TorBoxConnection.connected.value
+        } else {
+            savable == true && if (zipVideoSource != null) zipHandoff != null
+            else !com.tmplayer.data.SplitZip.canOpen(currentArchive())
+        }
 
     private fun currentArchive() = com.tmplayer.data.ArchiveFile(
         chatId, messageId, fileId, mediaFileName, fileSizeBytes, 0, com.tmplayer.data.ArchiveKind.Zip,
@@ -5059,61 +5072,73 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         return ZipVideoDataSource.Factory(joined)
     }
 
-    /** A standalone ZIP already gives us its only volume. Split ZIPs resolve their siblings. */
-    private suspend fun resolveZipVolumes(client: TdlClient): List<com.tmplayer.data.ZipVolume>? {
+    /**
+     * Resolves standalone `.zip`, raw split `.zip.001` sets, and multi-disk `.z01` + `.zip` sets
+     * across Downloads and the chat listing.
+     */
+    private suspend fun resolveZipArchive(client: TdlClient): com.tmplayer.data.SplitZipArchive? {
         val source = currentArchive()
         val selected = com.tmplayer.data.SplitZip.parse(source)
-            ?: return if (com.tmplayer.data.SplitZip.canOpen(source)) {
-                listOf(com.tmplayer.data.ZipVolume(source, source.fileName, 1))
-            } else {
-                null
-            }
-        val repository = ChatRepository(client)
+        val stem = com.tmplayer.data.SplitZip.baseStem(source)
+        val targetGroupKey = com.tmplayer.data.SplitZip.groupKey(source)
         val found = LinkedHashMap<Long, com.tmplayer.data.ArchiveFile>()
-        found[messageId] = selected.file
+        found[messageId] = source
         runCatching { settings.downloadsNow() }.getOrDefault(emptyList())
             .filter { it.chatId == chatId && it.fileName != null }
             .forEach { record ->
                 val name = record.fileName ?: return@forEach
-                val file = com.tmplayer.data.ArchiveFile(record.chatId, record.messageId, record.fileId,
-                    name, record.sizeBytes, 0, com.tmplayer.data.ArchiveKind.Zip, volume = true)
-                if (com.tmplayer.data.SplitZip.parse(file)?.key == selected.key) found[file.messageId] = file
+                val file = com.tmplayer.data.ArchiveFile(
+                    record.chatId, record.messageId, record.fileId,
+                    name, record.sizeBytes, 0, com.tmplayer.data.ArchiveKind.Zip, volume = true,
+                )
+                if (com.tmplayer.data.SplitZip.groupKey(file) == targetGroupKey) found[file.messageId] = file
             }
+        val mayNeedSearch = selected != null || stem != null
         var verifiedSearch = false
-        for (query in listOf(selected.base.substringBeforeLast('.'), "")) {
-            verifiedSearch = false
-            var cursors = com.tmplayer.data.MediaCursors()
-            for (pageNumber in 0 until 250) {
-                val page = runCatching { repository.mediaPage(chatId, cursors, query = query, topicId = 0) }.getOrNull() ?: break
-                page.archives.filter { it.chatId == chatId && com.tmplayer.data.SplitZip.parse(it)?.key == selected.key }
-                    .forEach { found[it.messageId] = it }
-                if (page.endReached) { verifiedSearch = true; break }
-                if (page.cursors == cursors) break
-                cursors = page.cursors
+        if (mayNeedSearch) {
+            val repository = ChatRepository(client)
+            val queries = listOfNotNull(stem?.takeIf { it.isNotBlank() }, "").distinct()
+            for (query in queries) {
+                verifiedSearch = false
+                var cursors = com.tmplayer.data.MediaCursors()
+                for (pageNumber in 0 until 250) {
+                    val page = runCatching { repository.mediaPage(chatId, cursors, query = query, topicId = 0) }.getOrNull() ?: break
+                    page.archives.filter { it.chatId == chatId && com.tmplayer.data.SplitZip.groupKey(it) == targetGroupKey }
+                        .forEach { found[it.messageId] = it }
+                    if (page.endReached) { verifiedSearch = true; break }
+                    if (page.cursors == cursors) break
+                    cursors = page.cursors
+                }
+                if (verifiedSearch && found.size > 1) break
+                if (query.isEmpty()) break
             }
-            if (verifiedSearch && found.size > 1) break
-            if (query.isEmpty()) break
         }
-        if (!verifiedSearch && found.size <= 1) {
+        val archive = com.tmplayer.data.SplitZip.resolve(source, found.values.toList()) ?: return null
+        if (selected != null && !verifiedSearch && found.size <= 1) {
             showError("Could not verify all ZIP volumes in this chat", retryable = true)
             return null
         }
-        val archive = com.tmplayer.data.SplitZip.group(selected, found.values.toList())
         if (!archive.complete) {
             val issue = buildList {
-                if (archive.missing.isNotEmpty()) add("Missing ZIP volumes: ${archive.missing.joinToString { it.toString().padStart(3, '0') }}")
+                if (archive.missing.isNotEmpty()) {
+                    val pad = if (archive.multiDisk) 2 else 3
+                    val prefix = if (archive.multiDisk) ".z" else "volume "
+                    add("Missing ZIP volumes: ${archive.missing.joinToString { "$prefix${it.toString().padStart(pad, '0')}" }}")
+                }
+                if (archive.missingTail && stem != null) add("Missing final archive file: $stem.zip")
                 if (archive.duplicates.isNotEmpty()) add("Duplicate ZIP volumes: ${archive.duplicates.joinToString { it.toString().padStart(3, '0') }}")
                 if (archive.volumes.any { it.number == 0 }) add("ZIP volumes must start at 001")
             }.joinToString(". ")
             showError(issue, retryable = false)
             return null
         }
-        return archive.volumes
+        return archive
     }
 
     private suspend fun prepareZip(session: com.tmplayer.data.TdSession): Boolean {
         val client = session.client
-        val volumes = resolveZipVolumes(client) ?: return false
+        val archive = resolveZipArchive(client) ?: return false
+        val volumes = archive.volumes
         val sources = ArrayList<Pair<android.net.Uri, Long>>()
         val streamed = ArrayList<MediaItem>()
         val localVolumes = ArrayList<Pair<android.net.Uri, Long>>()
@@ -5151,9 +5176,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         holdPieces(streamed.map { it.fileId })
         boundPieces(streamed)
         val joined = joinedUri(sources)
+        val diskStarts = archive.diskStarts(sources.map { it.second })
         val result = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.tmplayer.data.ZipEntries.video(archiveSize, zipRange(zipAwareFactory(client), joined))
+                com.tmplayer.data.ZipEntries.video(archiveSize, diskStarts, zipRange(zipAwareFactory(client), joined))
             }
         }.getOrElse {
             stopPieceDownloads()
@@ -5171,10 +5197,25 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         }
         joinedAllLocal = local
         fileSizeBytes = result.size
-        zipVideoSource = zipVideoUri(joined, result)
-        if (local && localVolumes.size == sources.size && android.os.Build.VERSION.SDK_INT >= 26 && result.size > 0L) {
-            zipHandoff = ZipHandoff(ZipHandoffProvider.Export(result, localVolumes, session),
-                volumes.map { it.file.messageId })
+        val entryUri = zipVideoUri(joined, result)
+        zipVideoSource = entryUri
+        val export = if (local && localVolumes.size == sources.size && android.os.Build.VERSION.SDK_INT >= 26 && result.size > 0L) {
+            ZipHandoffProvider.Export(result, localVolumes, session)
+        } else {
+            null
+        }
+        if (result.size > 0L) {
+            val cleanName = result.name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "video.mkv" }
+            val mime = streamType("", cleanName) ?: "video/*"
+            zipHandoff = ZipHandoff(
+                export = export,
+                uri = entryUri,
+                mimeType = mime,
+                fileName = cleanName,
+                size = result.size,
+                session = session,
+                messageIds = volumes.map { it.file.messageId },
+            )
         }
         return true
     }
@@ -8515,7 +8556,17 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             val downloaded = local?.length()
                 ?: runCatching { Td.localDownloadedBytes(fileId) }.getOrDefault(0L)
             val state = ExternalPlayer.readiness(availability, downloaded)
-            if (state == ExternalPlayer.Readiness.Nothing || zipVideoSource != null ||
+            if (zipVideoSource != null) {
+                if (savable != true || zipHandoff == null || retryable || !offerOtherApp) return@launch
+                statusOpenWith?.apply {
+                    text = L.playerOpenInAnotherApp
+                    visibility = View.VISIBLE
+                    markPrimaryAction(this)
+                    requestFocus()
+                }
+                return@launch
+            }
+            if (state == ExternalPlayer.Readiness.Nothing ||
                 com.tmplayer.data.SplitZip.canOpen(currentArchive())) return@launch
             // Offered on the failure another app fixes, and left off the one it does not: a stream
             // that would not start has nothing on disk worth handing anywhere.
@@ -8623,12 +8674,32 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
      * than not offering this at all.
      */
     fun openInAnotherApp() {
+        val archive = zipHandoff
+        if (cloudTorrentId >= 0) {
+            val url = cloudUrl
+            if (url.isNullOrBlank() || !com.tmplayer.torbox.TorBoxConnection.connected.value) {
+                showGestureFeedback(L.playerHandoffRefused)
+                return
+            }
+            saveResumePosition()
+            val outcome = ExternalPlayer.handOverUrl(
+                this,
+                url,
+                mediaTitle,
+                streamType(mediaMime, mediaFileName) ?: "video/*",
+            )
+            when (outcome) {
+                is ExternalPlayer.Handoff.Started -> outcome.caution?.let(::showGestureFeedback)
+                ExternalPlayer.Handoff.NothingOnDisk -> showGestureFeedback(L.playerHandoffNothingOnDisk)
+                is ExternalPlayer.Handoff.Refused -> showGestureFeedback(outcome.reason)
+            }
+            return
+        }
         // The menus leave the line off; this catches the held key, which has no menu to leave it off.
         if (savable != true) {
             showGestureFeedback(if (savable == null) CHECKING_FEEDBACK else NOT_SAVABLE_FEEDBACK)
             return
         }
-        val archive = zipHandoff
         if (archive == null && !canOpenInAnotherApp()) {
             showGestureFeedback(L.playerHandoffNothingOnDisk)
             return
@@ -8638,7 +8709,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             val local = downloadedVideo
             val outcome = runCatching {
                 if (archive != null) {
-                    val session = archive.export.session
+                    val session = archive.session
                     val client = session.client
                     val chat = chatId
                     val shareable = client.getChat(chat).valueOrNull?.hasProtectedContent == false &&
@@ -8646,7 +8717,20 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                     if (!shareable || !session.isCurrent() || zipHandoff !== archive) {
                         ExternalPlayer.Handoff.Refused(L.playerHandoffRefused)
                     } else {
-                        ExternalPlayer.handOverZip(this@PlayerActivity, archive.export, mediaTitle)
+                        val factory = DefaultDataSource.Factory(this@PlayerActivity, zipAwareFactory(client))
+                        val source = DataSourceCastSource(factory, archive.uri, archive.size)
+                        val loopbackUrl = withContext(Dispatchers.IO) {
+                            runCatching {
+                                externalLoopback.publish(archive.fileName, archive.mimeType, source)
+                            }.getOrNull()
+                        }
+                        ExternalPlayer.handOverZipStream(
+                            this@PlayerActivity,
+                            loopbackUrl,
+                            archive.mimeType,
+                            archive.export,
+                            mediaTitle,
+                        )
                     }
                 } else if (local != null) {
                     ExternalPlayer.handOverFile(this@PlayerActivity, local.file?.absolutePath ?: local.uri().toString(), mediaTitle)
@@ -8949,6 +9033,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         // After the write above, which took the TV's place while the cast was still up.
         cast?.release()
         cast = null
+        externalLoopback.stop()
         controls?.thumbnails = null
         trickplay?.release()
         trickplay = null

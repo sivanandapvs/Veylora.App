@@ -11,7 +11,9 @@ object ZipEntries {
     private val video = setOf("mkv", "mp4", "avi", "webm", "ts", "m4v", "mov", "m2ts", "mts", "flv", "3gp")
     private const val MAX_DIRECTORY = 32L * 1024 * 1024
 
-    fun video(size: Long, range: ZipRange): ZipVideoEntry {
+    fun video(size: Long, range: ZipRange): ZipVideoEntry = video(size, emptyList(), range)
+
+    fun video(size: Long, diskStarts: List<Long>, range: ZipRange): ZipVideoEntry {
         if (size < 22) throw IOException("ZIP is empty or truncated")
         fun bytes(at: Long, count: Int): ByteArray {
             if (at < 0 || count < 0 || at > size || count.toLong() > size - at) throw IOException("ZIP offset outside archive")
@@ -21,28 +23,54 @@ object ZipEntries {
         val tail = bytes(tailAt, (size - tailAt).toInt())
         val end = (tail.size - 22 downTo 0).firstOrNull { u32(tail, it) == 0x06054b50L && it + 22 + u16(tail, it + 20) == tail.size }
             ?: throw IOException("ZIP end record missing")
-        if (u16(tail, end + 4) != 0 || u16(tail, end + 6) != 0) throw IOException("Spanned ZIP disks are unsupported")
-        if (u16(tail, end + 8) != u16(tail, end + 10)) throw IOException("Inconsistent ZIP entry counts")
+        var thisDisk = u16(tail, end + 4)
+        var directoryDisk = u16(tail, end + 6)
+        var diskEntries = u16(tail, end + 8).toLong()
         var count = u16(tail, end + 10).toLong()
         var directorySize = u32(tail, end + 12)
-        var directoryAt = u32(tail, end + 16)
+        var directoryAtRaw = u32(tail, end + 16)
         var directoryEnd = tailAt + end
-        if (count == 65535L || directorySize == 0xffffffffL || directoryAt == 0xffffffffL) {
+        val needsZip64 = count == 65535L || directorySize == 0xffffffffL || directoryAtRaw == 0xffffffffL ||
+            thisDisk == 0xffff || directoryDisk == 0xffff || diskEntries == 65535L
+        if (!needsZip64) {
+            if (diskStarts.isEmpty()) {
+                if (thisDisk != 0 || directoryDisk != 0) throw IOException("Spanned ZIP disks are unsupported")
+                if (diskEntries != count) throw IOException("Inconsistent ZIP entry counts")
+            } else {
+                if (thisDisk != diskStarts.lastIndex) throw IOException("Unexpected ZIP end disk $thisDisk")
+                if (diskEntries > count) throw IOException("Inconsistent ZIP entry counts")
+            }
+        } else {
             if (end < 20) throw IOException("ZIP64 locator missing")
             val locator = bytes(tailAt + end - 20, 20)
-            if (u32(locator, 0) != 0x07064b50L || u32(locator, 4) != 0L || u32(locator, 16) != 1L) throw IOException("ZIP64 locator missing or spanned")
-            val recordAt = u64(locator, 8)
+            if (u32(locator, 0) != 0x07064b50L) throw IOException("ZIP64 locator missing or spanned")
+            val locatorDisk = u32(locator, 4).toInt()
+            val totalDisks = u32(locator, 16)
+            if (diskStarts.isEmpty()) {
+                if (locatorDisk != 0 || totalDisks != 1L) throw IOException("ZIP64 locator missing or spanned")
+            } else {
+                if (totalDisks != diskStarts.size.toLong()) throw IOException("ZIP64 disk count mismatch")
+            }
+            val recordAt = joinedOffset(locatorDisk, u64(locator, 8), diskStarts, size)
             directoryEnd = recordAt
             val recordHead = bytes(recordAt, 12)
             val recordLength = u64(recordHead, 4)
             if (u32(recordHead, 0) != 0x06064b50L || recordLength < 44L || recordLength > size - recordAt - 12) throw IOException("Invalid ZIP64 end record")
             if (recordAt + 12 + recordLength != tailAt + end - 20) throw IOException("ZIP64 end record overlaps locator")
             val record = bytes(recordAt, 56)
-            if (u32(record, 16) != 0L || u32(record, 20) != 0L || u64(record, 24) != u64(record, 32)) throw IOException("Inconsistent ZIP64 entry counts")
+            thisDisk = u32(record, 16).toInt()
+            directoryDisk = u32(record, 20).toInt()
+            diskEntries = u64(record, 24)
             count = u64(record, 32)
+            if (diskStarts.isEmpty()) {
+                if (thisDisk != 0 || directoryDisk != 0 || diskEntries != count) throw IOException("Inconsistent ZIP64 entry counts")
+            } else {
+                if (thisDisk != diskStarts.lastIndex || diskEntries > count) throw IOException("Inconsistent ZIP64 entry counts")
+            }
             directorySize = u64(record, 40)
-            directoryAt = u64(record, 48)
+            directoryAtRaw = u64(record, 48)
         }
+        val directoryAt = joinedOffset(directoryDisk, directoryAtRaw, diskStarts, size)
         if (count <= 0 || count > 100_000 || directorySize > MAX_DIRECTORY || directoryAt < 0 || directoryAt > size || directorySize > size - directoryAt || directoryAt + directorySize > directoryEnd) throw IOException("Invalid ZIP directory")
         val directory = bytes(directoryAt, directorySize.toInt())
         var at = 0
@@ -59,11 +87,11 @@ object ZipEntries {
             if (next > directory.size) throw IOException("Truncated ZIP directory entry")
             val nameBytes = directory.copyOfRange(at + 46, at + 46 + nameLength)
             val name = String(nameBytes, if (flags and 0x800 != 0) Charsets.UTF_8 else charset("IBM437"))
-            if (u16(directory, at + 34) != 0) throw IOException("Spanned ZIP entry is unsupported")
+            var disk = u16(directory, at + 34)
             var compressed = u32(directory, at + 20)
             var uncompressed = u32(directory, at + 24)
-            var localAt = u32(directory, at + 42)
-            if (compressed == 0xffffffffL || uncompressed == 0xffffffffL || localAt == 0xffffffffL) {
+            var localAtRaw = u32(directory, at + 42)
+            if (compressed == 0xffffffffL || uncompressed == 0xffffffffL || localAtRaw == 0xffffffffL || disk == 0xffff) {
                 var x = at + 46 + nameLength
                 val extraEnd = x + extraLength
                 var found = false
@@ -75,13 +103,18 @@ object ZipEntries {
                         fun take(): Long { if (p + 8 > x + 4 + length) throw IOException("ZIP64 value missing"); return u64(directory, p).also { p += 8 } }
                         if (uncompressed == 0xffffffffL) uncompressed = take()
                         if (compressed == 0xffffffffL) compressed = take()
-                        if (localAt == 0xffffffffL) localAt = take()
+                        if (localAtRaw == 0xffffffffL) localAtRaw = take()
+                        if (disk == 0xffff && p + 4 <= x + 4 + length) {
+                            disk = u32(directory, p).toInt()
+                            p += 4
+                        }
                         found = true
                     }
                     x += 4 + length
                 }
                 if (!found) throw IOException("ZIP64 metadata missing")
             }
+            val localAt = joinedOffset(disk, localAtRaw, diskStarts, size)
             if (name.substringAfterLast('.', "").lowercase() in video && !name.endsWith('/') && !name.endsWith('\\')) {
                 if (flags and 0x41 != 0 || (method != 0 && method != 8)) {
                     unsupported = if (flags and 0x41 != 0) "Encrypted ZIP video is unsupported" else "ZIP compression method $method is unsupported"
@@ -148,6 +181,20 @@ object ZipEntries {
         if (at != directory.size) throw IOException("ZIP directory size does not match entry records")
         return entries.sortedWith(compareByDescending<ZipVideoEntry> { it.method == 0 }.thenByDescending { it.size }.thenBy { it.name.lowercase() }.thenBy { it.dataOffset }).firstOrNull()
             ?: throw IOException(unsupported ?: "No playable video in ZIP")
+    }
+
+    private fun joinedOffset(disk: Int, offset: Long, diskStarts: List<Long>, total: Long): Long {
+        if (offset < 0) throw IOException("Negative ZIP offset")
+        val base = when {
+            diskStarts.isEmpty() -> {
+                if (disk != 0) throw IOException("Spanned ZIP disks are unsupported")
+                0L
+            }
+            disk in diskStarts.indices -> diskStarts[disk]
+            else -> throw IOException("ZIP disk $disk missing from volumes")
+        }
+        if (offset > total - base) throw IOException("ZIP offset outside archive")
+        return base + offset
     }
 
     private fun u16(b: ByteArray, p: Int) = (b[p].toInt() and 255) or ((b[p + 1].toInt() and 255) shl 8)
