@@ -24,6 +24,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 class ChatRepository(private val td: TdlClient) {
+    private fun catalogOwner(): String? = Accounts.active.catalogPrincipal().takeIf {
+        it.isNotBlank() && runCatching { Td.client === td }.getOrDefault(false)
+    }
 
     /**
      * TDLib serves chats out of its local database, so the list has to be pulled from the
@@ -144,6 +147,7 @@ class ChatRepository(private val td: TdlClient) {
         // inside a loop that may do it eight times: nearly two thousand syscalls, none of which
         // belong on the thread drawing the grid.
         withContext(Dispatchers.IO) {
+        val owner = catalogOwner()
         coroutineScope {
             // TDLib answers getChat from memory for any chat it has listed, so this is no round trip.
             val chatProtected = td.getChat(chatId).valueOrNull?.hasProtectedContent ?: false
@@ -186,7 +190,7 @@ class ChatRepository(private val td: TdlClient) {
             )
             val hidden = listOfNotNull(videoResult, documentResult, animationResult).sumOf { it.selfDestructing }
             // "More like this" offers only titles the viewer has; this is how it knows them.
-            com.tmplayer.online.KnownMedia.note(items)
+            com.tmplayer.online.KnownMedia.note(items, owner?.takeIf { it == catalogOwner() })
             MediaPage(items, next, next.allDone, hidden, documentResult?.archives.orEmpty())
         }
         }
@@ -274,6 +278,7 @@ class ChatRepository(private val td: TdlClient) {
      * memory, as [mediaPage] does for one chat.
      */
     suspend fun recentMedia(limit: Int = RECENT_LIMIT): List<MediaItem> = withContext(Dispatchers.IO) {
+        val owner = catalogOwner()
         coroutineScope {
             val filters = listOf(SearchMessagesFilterVideo(), SearchMessagesFilterDocument())
             val found = filters.map { filter ->
@@ -293,7 +298,7 @@ class ChatRepository(private val td: TdlClient) {
                 MediaMapper.screen(messages, chatProtected).items
             }.distinctBy { it.id }
                 .sortedWith(compareByDescending<MediaItem> { it.date }.thenByDescending { it.messageId })
-                .also { com.tmplayer.online.KnownMedia.note(it) }
+                .also { com.tmplayer.online.KnownMedia.note(it, owner?.takeIf { it == catalogOwner() }) }
         }
     }
 

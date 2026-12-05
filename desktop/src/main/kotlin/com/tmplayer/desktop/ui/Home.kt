@@ -91,6 +91,9 @@ import com.tmplayer.ui.browse.FirstVideoCard
 import com.tmplayer.ui.browse.HomeViewModel
 import com.tmplayer.ui.components.LoadMoreAhead
 import com.tmplayer.ui.browse.NewBadge
+import com.tmplayer.ui.browse.CatalogHome
+import com.tmplayer.ui.browse.catalogShelves
+import com.tmplayer.ui.browse.rememberCatalogHome
 import com.tmplayer.ui.browse.rememberHomeRows
 import com.tmplayer.ui.browse.homeRowTitle
 import com.tmplayer.ui.browse.isLoaded
@@ -164,12 +167,18 @@ fun HomePage(state: ShellState, chats: ChatListViewModel) {
         return
     }
     val stalled by model.stalled.collectAsState()
+    val catalogHome = rememberCatalogHome(state.settings) { item ->
+        state.openDetail(DetailRequest(item, "", outsideChat = true))
+    }
+    catalogHome?.Overlay()
+    val visibleHomeRows = remember(catalogHome, rows) { catalogHome?.homeRows(rows) ?: rows }
     HomeRowsView(
+        catalogHome = catalogHome,
         rowsReady = model.rowsSettled,
         layout = layout ?: HomeLayout(),
         onOpenHomeSettings = { state.openSettings(SettingsCategory.Home) },
         state = state,
-        rows = rows,
+        rows = visibleHomeRows,
         chats = list.ifEmpty { ownChats },
         stalled = stalled,
         art = art,
@@ -228,6 +237,7 @@ internal fun HomeRowsView(
     continueWatching: List<ResumeRecord> = emptyList(),
     watchLater: List<WatchLaterRecord> = emptyList(),
     downloads: List<ResumeRecord> = emptyList(),
+    catalogHome: CatalogHome? = null,
 ) {
     val s = LocalStrings.current
     var openSeries by remember { mutableStateOf<Series?>(null) }
@@ -249,6 +259,7 @@ internal fun HomeRowsView(
             state = state,
             row = paged,
             feed = remember(paged.key) { seeAll(paged) },
+            catalogHome = catalogHome,
             titles = titles,
             chats = chats,
             art = art,
@@ -350,7 +361,7 @@ internal fun HomeRowsView(
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (rows.isEmpty()) {
+            if (rows.isEmpty() && catalogHome == null) {
                 LaunchedEffect(Unit) { com.tmplayer.ui.browse.HomeFirstPaint.markReady() }
                 Box(Modifier.fillMaxWidth().height(TOP_DRAG).windowDrag()) {
                     HomeBrand(Modifier.align(Alignment.TopStart).padding(start = side, top = BRAND_TOP))
@@ -514,6 +525,7 @@ internal fun HomeRowsView(
                             }
                         }
                     }
+                    catalogShelves(catalogHome, side)
                 }
                 ScrollToTop(list)
                 FastScroller(list)
@@ -533,6 +545,7 @@ private fun RowPage(
     state: ShellState,
     row: HomeRow,
     feed: com.tmplayer.ui.browse.RowFeed?,
+    catalogHome: CatalogHome?,
     titles: Map<Long, String>,
     chats: List<ChatSummary>,
     art: Map<String, MediaItem>,
@@ -573,7 +586,7 @@ private fun RowPage(
         LaunchedEffect(feed, row) { (feed ?: return@LaunchedEffect).reshape(row) }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val sizes = CardSizes.of(state.posterWidth, maxWidth - side * 2, peek = false)
-            val fedEntries = fed?.entries
+            val fedEntries = fed?.entries?.let { catalogHome?.homeEntries(row, it) ?: it }
             // Each kind of card in its own grid, a row of cells at a time, so the grid stays lazy.
             val sections: List<Pair<Dp, List<Pair<String, @Composable () -> Unit>>>> = remember(row, art, sizes, fedEntries) {
                 when (row) {

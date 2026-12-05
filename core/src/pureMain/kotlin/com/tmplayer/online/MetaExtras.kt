@@ -93,6 +93,12 @@ data class MetaExtras(
     /** OMDb itself answered (not only Wikidata), so the page has IMDb's score if OMDb has one. */
     val scoresFromOmdb: Boolean = false,
     val voteCount: Int? = null,
+    val originalLanguage: String? = null,
+    val productionCountries: Set<String> = emptySet(),
+    val catalogGenres: Set<String> = emptySet(),
+    val watchProviders: Map<String, List<String>> = emptyMap(),
+    val lastEpisodeDate: String? = null,
+    val catalogFacts: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() = genres.isEmpty() && runtimeMin == null && seasons == null && rating == null && certification == null &&
@@ -128,6 +134,14 @@ data class MetaExtras(
         .put("scoresAt", scoresAt)
         .put("voteCount", voteCount ?: 0)
         .put("scoresFromOmdb", scoresFromOmdb)
+        .put("originalLanguage", originalLanguage.orEmpty())
+        .put("productionCountries", JSONArray(productionCountries.toList()))
+        .put("catalogGenres", JSONArray(catalogGenres.toList()))
+        .put("lastEpisodeDate", lastEpisodeDate.orEmpty())
+        .put("catalogFacts", catalogFacts)
+        .put("watchProviders", JSONObject().apply {
+            watchProviders.forEach { (region, names) -> put(region, JSONArray(names)) }
+        })
 
     companion object {
         fun fromJson(json: JSONObject): MetaExtras? = runCatching {
@@ -140,6 +154,17 @@ data class MetaExtras(
                 return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
             }
             MetaExtras(
+                originalLanguage = json.optString("originalLanguage").ifBlank { null },
+                productionCountries = strings("productionCountries").toSet(),
+                catalogGenres = strings("catalogGenres").toSet(),
+                lastEpisodeDate = json.optString("lastEpisodeDate").ifBlank { null },
+                catalogFacts = json.optBoolean("catalogFacts"),
+                watchProviders = json.optJSONObject("watchProviders")?.let { regions ->
+                    regions.keys().asSequence().associateWith { region ->
+                        val names = regions.optJSONArray(region)
+                        if (names == null) emptyList() else (0 until names.length()).map { names.optString(it) }
+                    }
+                }.orEmpty(),
                 genres = strings("genres"),
                 runtimeMin = json.optInt("runtime").takeIf { it > 0 },
                 seasons = json.optInt("seasons").takeIf { it > 0 },
@@ -374,7 +399,8 @@ object MetaRules {
 object KnownMedia {
     private const val LIMIT = 1_500
 
-    private val items = LruMap<String, MediaItem>(LIMIT)
+    private data class Seen(val item: MediaItem, val owner: String?)
+    private val items = LruMap<String, Seen>(LIMIT)
 
     private val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
 
@@ -384,14 +410,17 @@ object KnownMedia {
      */
     val version: kotlinx.coroutines.flow.StateFlow<Int> get() = changes
 
-    fun note(list: Collection<MediaItem>) {
+    fun note(list: Collection<MediaItem>, owner: String? = null) {
         if (list.isEmpty()) return
-        items.locked { list.forEach { this[it.id] = it } }
+        items.locked { list.forEach { this[it.id] = Seen(it, owner) } }
         changes.value = changes.value + 1
     }
 
     /** Most recently listed last. */
-    fun all(): List<MediaItem> = items.values.toList()
+    fun all(): List<MediaItem> = items.values.map { it.item }
+
+    fun owned(owner: String): List<MediaItem> =
+        items.values.mapNotNull { it.item.takeIf { _ -> owner.isNotBlank() && it.owner == owner } }
 
     fun clear() {
         items.clear()

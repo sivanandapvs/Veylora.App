@@ -83,6 +83,31 @@ class MetaExtrasTest {
 
 
     @Test
+    fun catalogMetadataKeepsAvailabilitySeparateByRegion() = runBlocking {
+        http.on("tv/1396") {
+            """{"original_language":"ko","origin_country":["KR"],"last_air_date":"2026-11-02",
+                "genres":[{"id":18,"name":"Drama"}],
+                "watch/providers":{"results":{
+                  "IN":{"flatrate":[{"provider_name":"JioHotstar"}],"ads":[{"provider_name":"JioHotstar"}]},
+                  "US":{"rent":[{"provider_name":"Apple TV"}],"free":[{"provider_name":"Hulu"}]}
+                }}}"""
+        }
+        val metadata = metadata()
+        val facts = metadata.catalogExtras(show) ?: error("no catalog facts")
+        assertTrue(facts.catalogFacts)
+        assertEquals("ko", facts.originalLanguage)
+        assertEquals(setOf("KR"), facts.productionCountries)
+        assertEquals(setOf("drama"), facts.catalogGenres)
+        assertEquals("2026-11-02", facts.lastEpisodeDate)
+        assertEquals(listOf("JioHotstar"), facts.watchProviders["IN"])
+        assertEquals(setOf("Apple TV", "Hulu"), facts.watchProviders["US"]?.toSet())
+        assertNull(facts.watchProviders["GB"])
+        assertEquals(facts, MetaExtras.fromJson(facts.toJson()))
+        assertEquals(facts, metadata.catalogExtras(show, refresh = true))
+        assertEquals(1, http.requests.size)
+    }
+
+    @Test
     fun aShowsSeasonsLeaveOutSpecialsAndKeepTheNextEpisode() = runBlocking {
         http.on("tv/1396") { showPage }
         val extras = metadata().extras(show) ?: error("no extras")

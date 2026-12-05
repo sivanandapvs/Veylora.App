@@ -174,6 +174,17 @@ class OnlineMetadata(
         }
     }
 
+    suspend fun catalogSearch(text: String): List<DiscoveryTitle> {
+        val s = store.now
+        if (!tmdbUsable(s) || text.isBlank()) return emptyList()
+        val key = activeKey(s)
+        val lang = tmdbLanguage()
+        val movies = retrying { tmdb.searchMovie(key, text.trim(), null, lang) }
+        val shows = retrying { tmdb.searchTv(key, text.trim(), null, lang) }
+        return (movies as? MetaReply.Ok)?.value.orEmpty().map { DiscoveryTitle(MetaKind.Film, it, null) } +
+            (shows as? MetaReply.Ok)?.value.orEmpty().map { DiscoveryTitle(MetaKind.Show, it, null) }
+    }
+
     suspend fun movieGenres(): List<DiscoveryGenre> {
         val settings = store.now
         if (!settings.enabled) return emptyList()
@@ -626,6 +637,7 @@ class OnlineMetadata(
                 overview = show.overview,
                 posterUrl = show.posterUrl,
                 language = ENGLISH,
+                date = show.date,
             ),
         )
     }
@@ -737,6 +749,7 @@ class OnlineMetadata(
     // ---- the detail page's extras -------------------------------------------------------------
 
     private val extrasMemory = LruMap<String, MetaExtras>(EXTRAS_MEMORY_ENTRIES)
+    private val refreshedExtras = LruMap<String, Long>(EXTRAS_MEMORY_ENTRIES)
 
     private fun extrasKey(info: MetaInfo, lang: String, region: String): String =
         listOf("extras2", info.provider.name, info.kind.name, info.id, lang, region).joinToString("|")
@@ -894,16 +907,27 @@ class OnlineMetadata(
     }.getOrDefault(VideoIds())
 
     /** The provider's extras alone, from memory, the disk cache or the provider. */
-    private suspend fun providerExtras(info: MetaInfo): MetaExtras? {
+    suspend fun catalogExtras(info: MetaInfo, refresh: Boolean = false): MetaExtras? =
+        providerExtras(info, refresh, requireCatalogFacts = info.provider == MetaProvider.Tmdb)
+
+    private suspend fun providerExtras(
+        info: MetaInfo, refresh: Boolean = false, requireCatalogFacts: Boolean = false,
+    ): MetaExtras? {
         if (!store.now.enabled) return null
         val lang = tmdbLanguage()
         val key = extrasKey(info, lang, region())
-        rememberedExtras(key, info)?.let { return it }
+        fun cached(): MetaExtras? {
+            val refreshed = refreshedExtras[key]
+            if (refresh && (refreshed == null || now() - refreshed !in 0L..30_000L)) return null
+            return rememberedExtras(key, info)?.takeIf { !requireCatalogFacts || it.catalogFacts }
+        }
+        cached()?.let { return it }
         return lockFor(key).withLock {
-            rememberedExtras(key, info)?.let { return@withLock it }
+            cached()?.let { return@withLock it }
             val found = fetchExtras(info, lang) ?: return@withLock null
             cache.putExtras(key, found)
             extrasMemory[key] = found
+            refreshedExtras[key] = now()
             found
         }
     }

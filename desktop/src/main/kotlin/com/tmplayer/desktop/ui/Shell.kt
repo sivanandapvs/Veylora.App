@@ -1,5 +1,7 @@
 package com.tmplayer.desktop.ui
 
+import com.tmplayer.data.catalogPrincipal
+
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
 import com.tmplayer.ui.browse.HistoryTab
@@ -458,8 +460,12 @@ private fun Browse(state: ShellState, player: PlayerContent) {
         if (!gateUp) AddChatsPage(state, chats)
 
         // The search across every chat (Ctrl+K), over the page and the floating bar alike.
-        val searchModel = rememberViewModel(Unit) {
-            com.tmplayer.ui.browse.GlobalSearchViewModel(onSearched = { state.settings.addRecentSearch(it) })
+        val searchModel = rememberViewModel(com.tmplayer.data.Accounts.stamp to com.tmplayer.data.Accounts.active.telegramId) {
+            com.tmplayer.ui.browse.GlobalSearchViewModel(
+                onSearched = { state.settings.addRecentSearch(it) },
+                known = { com.tmplayer.online.KnownMedia.owned(com.tmplayer.data.Accounts.active.catalogPrincipal()) },
+                catalogs = state.settings.catalogs().takeIf { it.principal.isNotBlank() },
+            )
         }
         // What the device already holds is searched as well as what Telegram answers.
         // Followed in an effect rather than read here: a video playing saves its place every ten

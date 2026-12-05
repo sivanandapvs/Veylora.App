@@ -1,5 +1,7 @@
 package com.tmplayer.ui.browse
 
+import com.tmplayer.data.catalogPrincipal
+
 import androidx.compose.animation.core.snap
 import com.tmplayer.ui.components.keepTopInSight
 import androidx.compose.ui.input.key.Key
@@ -378,12 +380,16 @@ internal fun BrowseScreen(
     // the pages "More like this" was taken from, so Back walks back through them.
     val details = rememberDetailBackStack<Pair<MediaItem, String>>(itemOf = { it.first }, labelOf = { it.second }, rebuild = { item, chat -> item to chat })
     // The search across every chat (CP73): the phone's search page and the television's.
+    val catalogSearchContext = LocalContext.current
+    val catalogSearchPrincipal = com.tmplayer.data.Accounts.active
+    val catalogSearchSettings = remember(catalogSearchContext) { com.tmplayer.data.SettingsStore(catalogSearchContext) }
     val search: GlobalSearchViewModel = viewModel(
-        key = "global-search",
+        key = "global-search-${catalogSearchPrincipal.id}-${catalogSearchPrincipal.telegramId}-${com.tmplayer.data.Accounts.stamp.generation}",
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GlobalSearchViewModel(videoSearch, onSearched, known = { com.tmplayer.online.KnownMedia.all() + torBoxSearchItems() }) as T
+                GlobalSearchViewModel(videoSearch, onSearched, known = { com.tmplayer.online.KnownMedia.owned(catalogSearchPrincipal.catalogPrincipal()) + torBoxSearchItems() },
+                    catalogs = catalogSearchSettings.catalogs(catalogSearchPrincipal).takeIf { it.principal.isNotBlank() }) as T
         },
     )
     val searchState by search.state.collectAsState()
@@ -660,11 +666,19 @@ internal fun BrowseScreen(
                     if (tab.isHome) {
                         val titles = remember(data.chats) { data.chats.associate { it.id to it.title } }
                         val favoriteChats = remember(data.chats, favorites) { data.chats.filter { it.id in favorites } }
+                        val catalogContext = LocalContext.current
+                        val catalogSettings = remember(catalogContext) { com.tmplayer.data.SettingsStore(catalogContext) }
+                        val catalogHome = rememberCatalogHome(catalogSettings, torBox = torBoxItems) { item ->
+                            openMedia(item, titles[item.chatId] ?: if (item.identity is com.tmplayer.data.MediaIdentity.TorBox) "TorBox" else "Telegram")
+                        }
+                        catalogHome?.Overlay()
+                        val visibleHomeRows = remember(catalogHome, homeRows) { catalogHome?.homeRows(homeRows) ?: homeRows }
                         // A show card held on Home opens its menu (HX20), drawn below with the other menus.
                         androidx.compose.runtime.CompositionLocalProvider(LocalSeriesHold provides { show -> heldShow = show to titles[show.cover.chatId].orEmpty() }) {
                         Box(Modifier.fillMaxSize()) {
                             HomePane(
-                                rows = homeRows,
+                                catalogHome = catalogHome,
+                                rows = visibleHomeRows,
                                 rowsReady = homeRowsReady,
                                 carouselOn = homeLayout.carousel,
                                 allOff = homeLayout.allOff,
@@ -713,7 +727,7 @@ internal fun BrowseScreen(
                                 // status bar does, and scrolls away with it.
                                 // Room for the television's top bar, which stands over the carousel's picture.
                                 tvHeader = if (touch) null else { _ -> Spacer(Modifier.fillMaxWidth().height(TV_BAR_HEIGHT)) },
-                                torBoxItems = torBoxItems,
+                                torBoxItems = catalogHome?.libraryItems("torbox-library", torBoxItems) ?: torBoxItems,
                                 completedDownloads = completedDownloads,
                                 activeDownloadCount = downloadCount,
                                 favoriteChats = favoriteChats,

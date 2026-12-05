@@ -201,6 +201,7 @@ internal fun HomePane(
     telegramChatCount: Int = 0,
     onOpenDownloads: () -> Unit = {},
     onOpenTorBox: () -> Unit = {},
+    catalogHome: CatalogHome? = null,
 ) {
     val s = LocalStrings.current
     val touch = isTouch()
@@ -214,7 +215,7 @@ internal fun HomePane(
 
     // On a phone the page runs up under the status bar (see LocalUnderStatusBar).
     val under = if (touch) LocalUnderStatusBar.current else 0.dp
-    if (rows.isEmpty() && allOff) {
+    if (rows.isEmpty() && allOff && catalogHome == null) {
         LaunchedEffect(Unit) { HomeFirstPaint.markReady() }
         val focus = remember { FocusRequester() }
         Column(Modifier.fillMaxSize().padding(top = under)) {
@@ -234,7 +235,7 @@ internal fun HomePane(
         if (!touch) LaunchedEffect(Unit) { if (mayTakeFocus()) runCatching { focus.requestFocus() } }
         return
     }
-    if (rows.isEmpty() && discovery == null) {
+    if (rows.isEmpty() && discovery == null && catalogHome == null) {
         LaunchedEffect(Unit) { HomeFirstPaint.markReady() }
         // Rows still being built: the page's heading over a blank page, not the first run's card.
         // A list of the chats' videos that never comes back gives way to the card after a while,
@@ -870,7 +871,8 @@ internal fun HomePane(
                         )
                     }
                 }
-                discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end) }
+                catalogShelves(catalogHome, start)
+                if (catalogHome == null) discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end) }
                 // Where the starred chats' rows would be, a card saying how to get them; otherwise a
                 // Home of Continue watching alone gives no clue that it could hold more. Never
                 // focusable: the remote has nothing to do here, and the way to star a chat is in
@@ -980,6 +982,7 @@ internal fun HomePane(
             row = row,
             title = homeRowTitle(row, LocalStrings.current),
             feed = remember(row.key) { feedOf(row) },
+            catalogHome = catalogHome,
             watch = watch,
             start = start,
             end = end,
@@ -1088,6 +1091,7 @@ private fun LazyListScope.entries(
 private fun RowSeeAll(
     row: HomeRow.Recent,
     title: String,
+    catalogHome: CatalogHome?,
     feed: com.tmplayer.ui.browse.RowFeed?,
     watch: SeriesWatch,
     start: Dp,
@@ -1104,7 +1108,7 @@ private fun RowSeeAll(
     com.tmplayer.ui.nav.BackHandler { onClose() }
     val fed = feed?.state?.collectAsState()?.value
     LaunchedEffect(feed, row) { feed?.reshape(row) }
-    val entries = fed?.entries ?: row.entries
+    val entries = fed?.entries?.let { catalogHome?.homeEntries(row, it) ?: it } ?: row.entries
     val poster = remember(entries) { SeriesShelf.posterKeys(entries).isNotEmpty() }
     val grid = com.tmplayer.ui.components.rememberAheadGridState()
     if (feed != null) {

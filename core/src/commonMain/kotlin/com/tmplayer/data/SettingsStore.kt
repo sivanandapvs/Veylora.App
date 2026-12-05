@@ -428,6 +428,35 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         if (owner == null) block() else withContext(AccountOwner(owner)) { block() }
     }
 
+    internal val catalogPreferences = read { catalogDecode(it[CATALOG_PREFS], CatalogPreferences()) }
+    internal val catalogIndex = read { catalogDecode(it[CATALOG_INDEX], CatalogIndex()) }
+
+    fun catalogs(profile: Profile = Accounts.active): CatalogRepository = CatalogRepository(this, profile)
+
+    internal fun visibleCatalogs(principal: String) = read { prefs ->
+        if (principal.isBlank() || Accounts.active.catalogPrincipal() != principal) emptyList()
+        else catalogDecode(prefs[CATALOG_CUSTOM], emptyList<CatalogCustom>())
+            .filter { catalog ->
+                catalog.visibleTo(principal) && Accounts.book?.list?.value?.profiles
+                    ?.any { it.catalogPrincipal() == catalog.owner } != false
+            }
+            .map { if (it.owner == principal) it else it.copy(members = emptySet(), allowedProfiles = emptySet(), unavailableMembers = emptyMap()) }
+    }
+
+    internal suspend fun editCatalogPreferences(stamp: AccountStamp, change: (CatalogPreferences) -> CatalogPreferences) =
+        owned(stamp) {
+            prefs.edit { it[CATALOG_PREFS] = catalogJson.encodeToString(change(catalogDecode(it[CATALOG_PREFS], CatalogPreferences()))) }
+        }
+
+    internal suspend fun saveCatalogIndex(stamp: AccountStamp, index: CatalogIndex) = owned(stamp) {
+        prefs.edit { it[CATALOG_INDEX] = catalogJson.encodeToString(index) }
+    }
+
+    internal suspend fun editCustomCatalogs(stamp: AccountStamp, change: (List<CatalogCustom>) -> List<CatalogCustom>) =
+        owned(stamp) {
+            prefs.edit { it[CATALOG_CUSTOM] = catalogJson.encodeToString(change(catalogDecode(it[CATALOG_CUSTOM], emptyList()))) }
+        }
+
     // ---- added chats ------------------------------------------------------------------------
 
     /** The chats the viewer added, with the mode beside them. See [AddedChats]. */
@@ -3262,3 +3291,7 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     }
 }
 
+
+private val CATALOG_PREFS = stringPreferencesKey("catalog_preferences")
+private val CATALOG_INDEX = stringPreferencesKey("catalog_index")
+private val CATALOG_CUSTOM = stringPreferencesKey("catalog_custom")

@@ -22,7 +22,7 @@ object AccountKeys {
         "keep_place_card_seen", "keep_place_wrote_at",
         "last_chat", "kids_chats", "chat_snapshot", "account_snapshot", "recent_searches", "keep_next_shows",
         "new_video_seen", "new_video_offered", "episode_alert_seen", "episode_alert_told", "piece_gaps",
-        "cached_video_ids", "cached_video", "download_queue", "download_queue_db", "downloads_migrated", "signed_in",
+        "catalog_preferences", "catalog_index", "cached_video_ids", "cached_video", "download_queue", "download_queue_db", "downloads_migrated", "signed_in",
     )
 
     /**
@@ -40,7 +40,7 @@ object AccountKeys {
      * by a show's name, not an id, and are the player's: shared.
      */
     val DEVICE: Set<String> = setOf(
-        "player_hint_seen", "first_video_tip_dismissed", "tv_browse_hint_seen", "hints_seen", "online_meta_notice_dismissed",
+        "catalog_custom", "player_hint_seen", "first_video_tip_dismissed", "tv_browse_hint_seen", "hints_seen", "online_meta_notice_dismissed",
         "online_meta_invite_seen", "open_last_chat", "download_before_playing", "autoplay_next", "detail_first",
         "series_only_mine", "compact_nav", "downmix_stereo", "volume_boost", "night_mode", "even_volume",
         "player_volume", "skip_silence", "background_audio", "pip_on_leave", "mini_player", "rewind_on_resume_ms",

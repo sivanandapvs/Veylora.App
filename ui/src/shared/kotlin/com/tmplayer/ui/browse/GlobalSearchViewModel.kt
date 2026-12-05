@@ -160,6 +160,7 @@ class GlobalSearchViewModel(
      * and on the main thread each letter typed on a phone waited for them (2026-10-23).
      */
     private val work: CoroutineDispatcher = Dispatchers.Default,
+    private val catalogs: com.tmplayer.data.CatalogRepository? = null,
 ) : ViewModel(com.tmplayer.platform.JobFailures.viewModelScope("GlobalSearch")) {
 
     /** Telegram's pages for one query, as the [cache] keeps them: before the kids lock and hidden chats. */
@@ -207,6 +208,15 @@ class GlobalSearchViewModel(
     private var localNow: List<MediaItem> = emptyList()
 
     init {
+        if (catalogs != null) viewModelScope.launch {
+            var lastRestricted: List<com.tmplayer.data.CatalogCustom>? = null
+            kotlinx.coroutines.flow.combine(catalogs.custom, catalogs.index) { custom, _ -> custom.filter { !it.searchable } }.collect { restricted ->
+                val previous = lastRestricted
+                lastRestricted = restricted
+                regroup { it.groups }
+                if (previous != null && previous != restricted && !_state.value.query.isEmpty) retry()
+            }
+        }
         // The kids lock coming on, or a chat removed in the picker, while results are listed
         // takes its chats out of them at once.
         viewModelScope.launch {
@@ -480,7 +490,10 @@ class GlobalSearchViewModel(
     private suspend fun regroup(chats: Map<Long, ChatBrief> = emptyMap(), build: (GlobalSearchState) -> List<ResultGroup>) {
         while (true) {
             val s = _state.value
-            val groups = withContext(work) { build(s) }
+            val groups = withContext(work) {
+                val candidates = build(s)
+                catalogs?.searchGroups(candidates) ?: candidates
+            }
             if (_state.compareAndSet(s, s.copy(groups = groups, chats = if (chats.isEmpty()) s.chats else s.chats + chats))) return
         }
     }

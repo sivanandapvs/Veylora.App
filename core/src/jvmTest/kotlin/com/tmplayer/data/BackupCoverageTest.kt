@@ -70,6 +70,8 @@ class BackupCoverageTest {
         // USB drive, by its mount point), which means nothing on another one. A restore keeps
         // using the default, internal folder until asked again, rather than carry a stale path.
         "download_root", "download_root_pending",
+        // Catalog memberships and classification snapshots address the profiles and sources on this installation.
+        "catalog_preferences", "catalog_index", "catalog_custom",
     )
 
     private val source = listOf(

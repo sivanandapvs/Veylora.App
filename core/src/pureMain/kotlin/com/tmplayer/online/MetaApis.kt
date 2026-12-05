@@ -265,7 +265,7 @@ class TmdbApi(
         val append = if (film) "credits,videos,release_dates,recommendations,similar" else "aggregate_credits,videos,content_ratings,recommendations,similar,external_ids"
         val ui = language.substringBefore('-').lowercase()
         val videoLanguages = listOf(ui, "en", "null").distinct().joinToString(",")
-        return get(key, if (film) "movie/$id" else "tv/$id", "language=$language&include_video_language=$videoLanguages&append_to_response=$append") { json ->
+        return get(key, if (film) "movie/$id" else "tv/$id", "language=$language&include_video_language=$videoLanguages&append_to_response=$append,watch/providers") { json ->
             tmdbExtras(json, film, language, region)
         }
     }
@@ -332,6 +332,17 @@ class TmdbApi(
         val next = json.optJSONObject("next_episode_to_air")?.let {
             MetaAiring(it.optInt("season_number"), it.optInt("episode_number"), it.optString("air_date"), it.optString("name"))
         }?.takeIf { !film && it.airDate.isNotBlank() && it.season > 0 }
+        val providers = json.optJSONObject("watch/providers")?.optJSONObject("results")
+        val watchProviders = providers?.keys()?.asSequence()?.associateWith { regionCode ->
+            val availability = providers.optJSONObject(regionCode)
+            listOf("flatrate", "free", "ads", "rent", "buy").flatMap { offer ->
+                objects(availability?.optJSONArray(offer)).map { it.optString("provider_name") }
+            }.filter(String::isNotBlank).distinct()
+        }.orEmpty()
+        val countryCodes = json.optJSONArray("origin_country")
+        val countries = objects(json.optJSONArray("production_countries")).map { it.optString("iso_3166_1") } +
+            (0 until (countryCodes?.length() ?: 0)).mapNotNull { countryCodes?.optString(it) }
+        val genreIds = objects(json.optJSONArray("genres")).map { it.optInt("id") }
         val rating = MetaRules.rating(json.optDouble("vote_average", 0.0), json.optInt("vote_count"))
         return MetaExtras(
             genres = genres,
@@ -346,6 +357,15 @@ class TmdbApi(
             trailer = MetaRules.trailer(videos, language),
             similar = similar,
             voteCount = json.optInt("vote_count").takeIf { it > 0 },
+            originalLanguage = json.optString("original_language").ifBlank { null },
+            productionCountries = countries.filter(String::isNotBlank).toSet(),
+            catalogGenres = buildSet {
+                if (16 in genreIds) add("animation")
+                if (18 in genreIds) add("drama")
+            },
+            watchProviders = watchProviders,
+            catalogFacts = true,
+            lastEpisodeDate = if (film) null else json.optString("last_air_date").ifBlank { null },
             seasonList = seasonList,
             nextEpisode = next,
             ended = !film && json.optString("status") in setOf("Ended", "Canceled"),
@@ -455,6 +475,7 @@ class TvMazeApi(
                     id = show.get("id").toString(),
                     names = listOf(show.optString("name")),
                     year = yearOf(show.optString("premiered")),
+                    date = show.optString("premiered").ifBlank { null },
                     overview = metaPlain(show.optString("summary")),
                     posterUrl = show.optJSONObject("image")?.optString("medium")?.ifBlank { null },
                     backdropUrl = null,
@@ -518,7 +539,7 @@ class TvMazeApi(
     suspend fun extras(showId: String): MetaReply<MetaExtras> {
         limiter.acquire()
         // `embed[]` written out, since a bracket is not allowed bare in a URL.
-        val request = HttpRequest("GET", "$BASE/shows/$showId?embed%5B%5D=cast&embed%5B%5D=seasons&embed%5B%5D=nextepisode", headers())
+        val request = HttpRequest("GET", "$BASE/shows/$showId?embed%5B%5D=cast&embed%5B%5D=seasons&embed%5B%5D=nextepisode&embed%5B%5D=previousepisode", headers())
         return call(http, request, DEFAULT_WAIT_MS) { json ->
             val genres = json.optJSONArray("genres")?.let { list -> (0 until list.length()).map { list.optString(it) } }.orEmpty().filter { it.isNotBlank() }
             val cast = objects(json.optJSONObject("_embedded")?.optJSONArray("cast")).take(MetaRules.CAST_LIMIT).mapNotNull { entry ->
@@ -545,6 +566,19 @@ class TvMazeApi(
                 genres = genres,
                 runtimeMin = json.optInt("runtime").takeIf { it > 0 } ?: json.optInt("averageRuntime").takeIf { it > 0 },
                 scores = listOfNotNull(tvmazeScore?.let { MetaScore(ScoreSource.TvMaze, it) }),
+                originalLanguage = when (json.optString("language").lowercase()) {
+                    "hindi" -> "hi"
+                    "english" -> "en"
+                    "japanese" -> "ja"
+                    "korean" -> "ko"
+                    "bengali" -> "bn"
+                    "tamil" -> "ta"
+                    "telugu" -> "te"
+                    "malayalam" -> "ml"
+                    "kannada" -> "kn"
+                    else -> null
+                },
+                lastEpisodeDate = embedded?.optJSONObject("previousepisode")?.optString("airdate")?.ifBlank { null },
                 seasons = seasonList.size.takeIf { it > 0 },
                 cast = cast,
                 seasonList = seasonList,
