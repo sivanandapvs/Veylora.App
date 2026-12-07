@@ -132,8 +132,21 @@ interface SearchIdentity {
 
     companion object {
         val Default: SearchIdentity = object : SearchIdentity {
+            private fun splitZipKey(item: MediaItem): Any? {
+                val kind = Archives.kindOf(item.fileName, item.mimeType) ?: return null
+                if (kind != ArchiveKind.Zip) return null
+                val archive = ArchiveFile(item.chatId, item.messageId, item.fileId, item.fileName, item.sizeBytes, item.date, kind)
+                return (SplitZip.parse(archive) ?: SplitZip.parseTail(archive))?.let { SplitZip.groupKey(archive) }
+            }
+
+            override fun bucket(item: MediaItem): String? =
+                splitZipKey(item)?.let { "split-zip:$it" } ?: SeriesShelf.sameVideoKey(item)
+
             override fun sameVideo(a: MediaItem, b: MediaItem): Boolean {
                 if (a.fileId != 0 && a.fileId == b.fileId) return true
+                val zipA = splitZipKey(a)
+                val zipB = splitZipKey(b)
+                if (zipA != null || zipB != null) return zipA != null && zipA == zipB
                 // A name alone is not enough evidence across chats: "Lecture 1080p" in two groups
                 // is two lectures. A year (or an episode number) has to say it, and where both
                 // lengths are known they have to agree.
