@@ -1418,7 +1418,18 @@ private fun Root() {
         // the player asks again itself, rather than the press spinning until Telegram answers.
         when (val lookup = Td.lookupMedia(stored.chatId, stored.messageId)) {
             is com.tmplayer.data.MessageLookup.Found -> play(lookup.item, chatTitle = chatTitle)
-            is com.tmplayer.data.MessageLookup.Gone -> toast(com.tmplayer.data.GoneVideos.openMessage(lookup.reason))
+            is com.tmplayer.data.MessageLookup.Gone -> {
+                // Telegram may replace a video post with documents (for example split ZIP
+                // volumes). The message lookup then correctly says "not a video", but TDLib
+                // can still have the original video bytes cached under the stored file id.
+                // Prefer those complete bytes over failing the viewer's saved Continue Watching
+                // entry; never try a partial file as a playable video.
+                val cached = runCatching {
+                    Td.localFileAvailability(stored.fileId) == com.tmplayer.data.LocalFileAvailability.Complete
+                }.getOrDefault(false)
+                if (cached) play(stored, chatTitle = chatTitle)
+                else toast(com.tmplayer.data.GoneVideos.openMessage(lookup.reason))
+            }
             com.tmplayer.data.MessageLookup.Unreachable -> play(stored, chatTitle = chatTitle)
         }
     }
