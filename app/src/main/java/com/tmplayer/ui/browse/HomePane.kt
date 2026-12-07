@@ -874,9 +874,9 @@ internal fun HomePane(
                     }
                 }
                 catalogShelves(catalogHome, start)
-                if (catalogHome == null || catalogHome.titles.isEmpty()) {
-                    discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end, catalogHome = catalogHome) }
-                }
+                // TMDB discovery is independent of the local OTT index: an indexed library must
+                // never suppress Top 10, trending, popular, genres or recommendations.
+                discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end, catalogHome = catalogHome) }
                 // Where the starred chats' rows would be, a card saying how to get them; otherwise a
                 // Home of Continue watching alone gives no clue that it could hold more. Never
                 // focusable: the remote has nothing to do here, and the way to star a chat is in
