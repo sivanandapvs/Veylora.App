@@ -41,11 +41,12 @@ private fun ArchivesHeading(count: Int, noVideos: Boolean) {
  * reason again as a message, so a press on a television is answered, never a dead key.
  */
 @Composable
-private fun ArchiveRow(file: ArchiveFile, onOpen: (ArchiveFile) -> Unit, modifier: Modifier = Modifier) {
+private fun ArchiveRow(file: ArchiveFile, onOpen: (ArchiveFile) -> Unit, modifier: Modifier = Modifier, partCount: Int = 1) {
     val size = file.sizeBytes.takeIf { it > 0 }?.let { Translator.messages.formatter.bytes(it) }
+    val openLabel = if (partCount > 1) "$partCount parts · Open video inside ZIP" else "Open video inside ZIP"
     TvChoiceRow(
         title = file.fileName.ifBlank { file.kind.label },
-        detail = if (com.tmplayer.data.SplitZip.canOpen(file)) "Open video inside ZIP" else file.reason,
+        detail = if (com.tmplayer.data.SplitZip.canOpen(file)) openLabel else file.reason,
         trailing = listOfNotNull(file.kind.label, size).joinToString(" · "),
         icon = TmIcons.Archive,
         modifier = modifier,
@@ -54,9 +55,17 @@ private fun ArchiveRow(file: ArchiveFile, onOpen: (ArchiveFile) -> Unit, modifie
 }
 
 /** One row per archive, led by its first known volume for a stable playback identity. */
-private fun displayArchives(archives: List<ArchiveFile>): List<ArchiveFile> =
+private data class DisplayArchive(val file: ArchiveFile, val partCount: Int)
+
+private fun displayArchives(archives: List<ArchiveFile>): List<DisplayArchive> =
     archives.groupBy(com.tmplayer.data.SplitZip::groupKey)
-        .values.map { group -> group.minBy(com.tmplayer.data.SplitZip::orderNumber) }
+        .values.map { group ->
+            val first = group.minBy(com.tmplayer.data.SplitZip::orderNumber)
+            // Each Telegram document is one volume. Show the combined size for a split set,
+            // rather than the size of only its first .zip.001 volume.
+            val totalBytes = group.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            DisplayArchive(first.copy(sizeBytes = totalBytes), group.size)
+        }
 
 /** The archives as full width grid lines; [first] goes on the first when there is nothing above. */
 internal fun LazyGridScope.archiveItems(
@@ -68,9 +77,9 @@ internal fun LazyGridScope.archiveItems(
     if (archives.isEmpty()) return
     val shown = displayArchives(archives)
     item(key = "archives-heading", span = { GridItemSpan(maxLineSpan) }) { ArchivesHeading(shown.size, noVideos) }
-    shown.forEachIndexed { index, file ->
-        item(key = "archive-${file.messageId}", span = { GridItemSpan(maxLineSpan) }) {
-            ArchiveRow(file, onOpen, if (index == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+    shown.forEachIndexed { index, archive ->
+        item(key = "archive-${archive.file.messageId}", span = { GridItemSpan(maxLineSpan) }) {
+            ArchiveRow(archive.file, onOpen, if (index == 0 && first != null) Modifier.focusRequester(first) else Modifier, archive.partCount)
         }
     }
 }
@@ -85,9 +94,9 @@ internal fun LazyListScope.archiveItems(
     if (archives.isEmpty()) return
     val shown = displayArchives(archives)
     item(key = "archives-heading") { ArchivesHeading(shown.size, noVideos) }
-    shown.forEachIndexed { index, file ->
-        item(key = "archive-${file.messageId}") {
-            ArchiveRow(file, onOpen, if (index == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+    shown.forEachIndexed { index, archive ->
+        item(key = "archive-${archive.file.messageId}") {
+            ArchiveRow(archive.file, onOpen, if (index == 0 && first != null) Modifier.focusRequester(first) else Modifier, archive.partCount)
         }
     }
 }
