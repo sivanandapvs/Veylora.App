@@ -328,8 +328,10 @@ private fun catalogHomeForProfile(
         val telegram = MediaIdentity.parse(title.sourceKey) as? MediaIdentity.Telegram
         telegram == null || KidsLock.allows(allowed, telegram.chatId)
     }
-    LaunchedEffect(inventory, preferences.region, preferences.minimumRating, online, corrections, connected, "trending" in preferences.enabled) {
-        if (inventory.isEmpty() || !online || !connected) return@LaunchedEffect
+    LaunchedEffect(inventory, preferences.region, preferences.minimumRating, online, corrections, "trending" in preferences.enabled) {
+        // Metadata classification can run for a TorBox-only inventory too; Telegram being
+        // disconnected must not prevent OTT provider shelves from being populated.
+        if (inventory.isEmpty() || !online) return@LaunchedEffect
         delay(1600)
         while (sync.job?.isActive == true) sync.job?.join()
         val snapshot = latestIndex
