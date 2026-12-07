@@ -18,6 +18,14 @@ class CatalogSystemTest {
     }
 
     @Test
+    fun ottProviderShelvesAreEnabledByDefault() {
+        val ottIds = Catalogs.automatic.filter { it.group == CatalogGroup.OTT }.map { it.id }.toSet()
+        assertEquals(11, ottIds.size)
+        assertTrue(Catalogs.defaultEnabled.containsAll(ottIds))
+        assertEquals("IN", CatalogPreferences().region)
+    }
+
+    @Test
     fun classificationUsesLanguageCountryAndAnimeMetadata() {
         fun tags(title: CatalogTitle) = CatalogClassification.memberships(title, 7.0, today)
         assertEquals(setOf("bollywood"), tags(film.copy(language = "hi", countries = setOf("IN"))))
