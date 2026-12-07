@@ -28,7 +28,8 @@ object Catalogs {
         "ZEE5", "SonyLIV", "MX Player", "Crunchyroll",
     )
     val all = defaults + automatic
-    val defaultEnabled = setOf("recently-added", "popular", "featured", "latest-releases", "top-rated")
+    val defaultEnabled = setOf("recently-added", "popular", "featured", "latest-releases", "top-rated") +
+        automatic.filter { it.group == CatalogGroup.OTT }.map { it.id }
     val regions = java.util.Locale.getISOCountries().toSet()
     const val SCHEMA = 2
 }
