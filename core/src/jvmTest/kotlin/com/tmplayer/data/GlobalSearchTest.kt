@@ -165,6 +165,19 @@ class GlobalSearchTest {
     }
 
     @Test
+    fun `split ZIP volumes appear as one search result with every part counted`() {
+        val parts = listOf(
+            video(7, 101, "Colony.2026.2160p.zip.001", size = 3_910_000_000L),
+            video(7, 102, "Colony.2026.2160p.zip.002", size = 3_900_000_000L),
+            video(7, 103, "Colony.2026.2160p.zip.003", size = 1_200_000_000L),
+        )
+        val groups = GlobalSearch.merge(emptyList(), parts, q("colony"))
+        assertEquals(1, groups.size)
+        assertEquals(3, groups.single().copies.size)
+        assertEquals(3, groups.single().fileCount)
+    }
+
+    @Test
     fun `a name alone does not make copies across chats`() {
         val groups = GlobalSearch.merge(
             emptyList(),
