@@ -161,8 +161,25 @@ fun resultFacts(group: ResultGroup): String {
     val year = if (group.isShow) null else SeriesShelf.episodeOf(group.lead).year?.toString()?.takeIf { it !in title }
     val episodes = if (group.isShow) L.searchEpisodes(group.episodeCount) else null
     val duration = group.lead.durationSec.takeIf { it > 0 && !group.isShow }?.let(MediaMapper::formatDuration)
-    val size = group.sizeRange?.let { range -> L.messages.formatter.sizeSpan(range.first, range.last).ifEmpty { null } }
-    return listOfNotNull(year, episodes, group.bestQuality, duration, size).joinToString("  ·  ")
+    // Split ZIP volumes are separate Telegram documents but one archive. Search groups them by
+    // their exact base name and chat; report the number of volumes and their combined byte size.
+    // Ordinary MKV/video files (including files below 4 GiB) keep the normal single-file size.
+    val zipParts = group.copies.distinctBy { it.chatId to it.messageId }.filter { item ->
+        val kind = com.tmplayer.data.Archives.kindOf(item.fileName, item.mimeType)
+        if (kind != com.tmplayer.data.ArchiveKind.Zip) false
+        else {
+            val archive = com.tmplayer.data.ArchiveFile(item.chatId, item.messageId, item.fileId, item.fileName, item.sizeBytes, item.date, kind)
+            com.tmplayer.data.SplitZip.parse(archive) != null || com.tmplayer.data.SplitZip.parseTail(archive) != null
+        }
+    }
+    val zipInfo = if (zipParts.size > 1) {
+        val total = zipParts.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        "${zipParts.size} ZIP parts · ${MediaMapper.formatSize(total)}"
+    } else null
+    val size = if (zipInfo == null) group.sizeRange?.let { range ->
+        L.messages.formatter.sizeSpan(range.first, range.last).ifEmpty { null }
+    } else null
+    return listOfNotNull(year, episodes, group.bestQuality, duration, zipInfo, size).joinToString("  ·  ")
 }
 
 /**
