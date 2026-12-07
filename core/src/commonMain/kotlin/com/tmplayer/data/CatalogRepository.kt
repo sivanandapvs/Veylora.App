@@ -217,12 +217,24 @@ class CatalogRepository internal constructor(private val settings: SettingsStore
     private val stamp = Accounts.stamp
     private fun current() = principal.isNotBlank() && stamp == Accounts.stamp && principal == Accounts.active.catalogPrincipal()
 
-    val preferences: Flow<CatalogPreferences> = settings.catalogPreferences.map { if (current()) it else CatalogPreferences() }
+    val preferences: Flow<CatalogPreferences> = settings.catalogPreferences.map {
+        if (!current()) CatalogPreferences()
+        else if (it.updatedAt == 0L) it.copy(enabled = it.enabled + Catalogs.automatic
+            .filter { definition -> definition.group == CatalogGroup.OTT }.map { definition -> definition.id })
+        else it
+    }
     val index: Flow<CatalogIndex> = settings.catalogIndex.map { if (current() && it.owner == principal) it else CatalogIndex() }
     val custom: Flow<List<CatalogCustom>> = settings.visibleCatalogs(principal)
 
     suspend fun configure(change: (CatalogPreferences) -> CatalogPreferences) {
-        if (current()) settings.editCatalogPreferences(stamp, change)
+        if (current()) settings.editCatalogPreferences(stamp) { stored ->
+            val initial = if (stored.updatedAt == 0L) stored.copy(
+                enabled = stored.enabled + Catalogs.automatic
+                    .filter { definition -> definition.group == CatalogGroup.OTT }
+                    .map { definition -> definition.id },
+            ) else stored
+            change(initial)
+        }
     }
 
     suspend fun saveIndex(value: CatalogIndex) {
