@@ -13,7 +13,12 @@ object ZipEntries {
 
     fun video(size: Long, range: ZipRange): ZipVideoEntry = video(size, emptyList(), range)
 
-    fun video(size: Long, diskStarts: List<Long>, range: ZipRange): ZipVideoEntry {
+    fun video(size: Long, diskStarts: List<Long>, range: ZipRange): ZipVideoEntry =
+        allVideos(size, diskStarts, range).first()
+
+    fun allVideos(size: Long, range: ZipRange): List<ZipVideoEntry> = allVideos(size, emptyList(), range)
+
+    fun allVideos(size: Long, diskStarts: List<Long>, range: ZipRange): List<ZipVideoEntry> {
         if (size < 22) throw IOException("ZIP is empty or truncated")
         fun bytes(at: Long, count: Int): ByteArray {
             if (at < 0 || count < 0 || at > size || count.toLong() > size - at) throw IOException("ZIP offset outside archive")
@@ -179,8 +184,14 @@ object ZipEntries {
             at = next.toInt()
         }
         if (at != directory.size) throw IOException("ZIP directory size does not match entry records")
-        return entries.sortedWith(compareByDescending<ZipVideoEntry> { it.method == 0 }.thenByDescending { it.size }.thenBy { it.name.lowercase() }.thenBy { it.dataOffset }).firstOrNull()
-            ?: throw IOException(unsupported ?: "No playable video in ZIP")
+        val found = entries.sortedWith(
+            compareByDescending<ZipVideoEntry> { it.method == 0 }
+                .thenByDescending { it.size }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.dataOffset },
+        )
+        if (found.isEmpty()) throw IOException(unsupported ?: "No playable video in ZIP")
+        return found
     }
 
     private fun joinedOffset(disk: Int, offset: Long, diskStarts: List<Long>, total: Long): Long {

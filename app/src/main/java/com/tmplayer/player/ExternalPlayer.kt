@@ -169,6 +169,45 @@ object ExternalPlayer {
         return if (export != null) handOverZip(context, export, title) else Handoff.Refused(L.playerHandoffRefused)
     }
 
+    /**
+     * Explicit `ACTION_VIEW` targeted at [app] for either a `content://` FileProvider URI or an
+     * `http://127.0.0.1` [ExternalStreams] URL, passing position and optional subtitle extras.
+     */
+    fun viewIntent(
+        context: Context,
+        app: ExternalApp,
+        uri: android.net.Uri,
+        mimeType: String,
+        title: String,
+        positionMs: Long,
+        subtitle: android.net.Uri? = null,
+    ): Intent {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mimeType.ifBlank { "video/*" })
+            .setClassName(app.packageName, app.className)
+            .putExtra(Intent.EXTRA_TITLE, title)
+        for (extra in ExternalExtras.forApp(app.packageName, title, positionMs, subtitle?.toString())) {
+            when (extra) {
+                is ExternalExtra.Text -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Whole -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Long64 -> intent.putExtra(extra.key, extra.value)
+                is ExternalExtra.Flag -> intent.putExtra(extra.key, extra.value)
+            }
+        }
+        if (subtitle != null && ExternalExtras.takesSubtitleArray(app.packageName)) {
+            intent.putExtra("subs", arrayOf(subtitle)).putExtra("subs.enable", arrayOf(subtitle))
+        }
+        if (subtitle != null && subtitle.scheme == "content") {
+            runCatching { context.grantUriPermission(app.packageName, subtitle, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        if (uri.scheme == "content") {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { context.grantUriPermission(app.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return intent
+    }
+
     private fun startChooser(context: Context, chooser: Intent): Handoff = runCatching {
         context.startActivity(chooser)
         Handoff.Started(caution = null)

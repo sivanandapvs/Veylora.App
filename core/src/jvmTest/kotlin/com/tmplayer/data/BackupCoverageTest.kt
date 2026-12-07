@@ -40,7 +40,7 @@ class BackupCoverageTest {
         // the rest is that install's own bookkeeping (HX5).
         "update_auto_install", "update_auto_tried", "update_silent_refused", "update_installing",
         // Hints, walkthroughs and notices already seen.
-        "device_card_dismissed", "device_hint_shown", "first_video_tip_dismissed", "online_meta_invite_seen",
+        "device_card_dismissed", "device_hint_shown", "external_hint_seen", "first_video_tip_dismissed", "online_meta_invite_seen",
         "online_meta_notice_dismissed", "player_hint_seen", "tv_browse_hint_seen", "setup", "tour",
         "hide_default_groups",
         // The update check's and the support card's bookkeeping.
@@ -71,7 +71,7 @@ class BackupCoverageTest {
         // using the default, internal folder until asked again, rather than carry a stale path.
         "download_root", "download_root_pending",
         // Catalog memberships and classification snapshots address the profiles and sources on this installation.
-        "catalog_preferences", "catalog_index", "catalog_custom",
+        "catalog_preferences", "catalog_prefs_at", "catalog_index", "catalog_custom",
     )
 
     private val source = listOf(

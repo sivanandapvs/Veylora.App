@@ -34,6 +34,10 @@ object VideoCopies {
     @Volatile
     var grouping: VideoGrouping = VideoGrouping { SeriesShelf.sameVideoKey(it) }
 
+    /** Optional lookup from a video's [MediaItem.progressKey] / [ResumeRecord.progressKey] to a verified work key (e.g. `tmdb:movie:123`). */
+    @Volatile
+    var workKeyOf: (String) -> String? = { null }
+
     fun keyOf(item: MediaItem): String? = grouping.keyOf(item)
 
     /**
@@ -75,12 +79,16 @@ object VideoCopies {
     fun visible(copies: List<MediaItem>, allowed: Set<Long>? = ChatGate.browsing.value): List<MediaItem> =
         if (allowed == null) copies else copies.filter { it.chatId in allowed }
 
-    /** One file posted twice: the same Telegram file, or the same file name and size. */
+    /** One file posted twice: the same identity, the same Telegram file, or the same file name and size. */
     fun sameFile(a: MediaItem, b: MediaItem): Boolean = when {
         a.id == b.id -> true
+        a.progressKey == b.progressKey -> true
         a.fileId > 0 && a.fileId == b.fileId -> true
         else -> a.fileName.isNotBlank() && a.fileName == b.fileName && a.sizeBytes > 0 && a.sizeBytes == b.sizeBytes
     }
+
+    private fun correctionIdOf(record: ResumeRecord): String =
+        record.identity?.key ?: "${record.chatId}:${record.messageId}"
 
     /**
      * Which video a stored record names. A record that kept its file name ([ResumeRecord.fileName])
@@ -90,7 +98,7 @@ object VideoCopies {
      */
     fun keyOf(record: ResumeRecord): String? = when {
         // "Not the same video" on it: a copy of nothing, however its title reads.
-        VideoCorrections.current["${record.chatId}:${record.messageId}"]?.separate == true -> null
+        VideoCorrections.current[correctionIdOf(record)]?.separate == true -> null
         record.fileName != null -> keyOf(record.toMediaItem())
         else -> keyOfTitle(record.title)
     }
@@ -111,16 +119,42 @@ object VideoCopies {
     }
 
     /**
-     * Whether [record] was written for a copy of [item]: the same message, the same Telegram file
-     * (a forward shares it, the strongest evidence there is), or the same video by [keyOf].
+     * Whether [record] was written for a copy of [item]: the same source identity/message, the same
+     * Telegram file, the same normalized video key (covering MKV/MP4/ZIP/TorBox variants), or the
+     * same verified work & episode slot.
      */
     fun sameVideo(item: MediaItem, record: ResumeRecord): Boolean {
-        if (record.chatId == item.chatId && record.messageId == item.messageId) return true
+        if (item.progressKey == record.progressKey) return true
         if (item.fileId > 0 && record.fileId == item.fileId) return true
+        val recordCorrectionId = correctionIdOf(record)
+        val itemSeparate = VideoCorrections.current[item.id]?.separate == true
+        val recordSeparate = VideoCorrections.current[recordCorrectionId]?.separate == true
+        if (itemSeparate || recordSeparate) return false
         val key = keyOf(item)
         if (key != null && key == keyOf(record)) return true
+        if (sameVerifiedWork(item, record, recordCorrectionId)) return true
         // An old record against a live video: both read the cautious way.
         return record.fileName == null && keyOfTitle(item.title)?.let { it == keyOfTitle(record.title) } == true
+    }
+
+    private fun sameVerifiedWork(item: MediaItem, record: ResumeRecord, recordCorrectionId: String): Boolean {
+        val aPick = VideoCorrections.current[item.id]?.pick
+        val bPick = VideoCorrections.current[recordCorrectionId]?.pick
+        val pickMatch = aPick != null && bPick != null && aPick.tmdbId == bPick.tmdbId && aPick.show == bPick.show
+        val aWork = workKeyOf(item.progressKey)
+        val bWork = workKeyOf(record.progressKey)
+        val workMatch = !aWork.isNullOrBlank() && aWork == bWork
+        if (!pickMatch && !workMatch) return false
+        val aName = SeriesShelf.episodeOf(item)
+        val bName = SeriesShelf.episodeOf(record.toMediaItem())
+        if (aName.isSeries != bName.isSeries) return false
+        if (aName.isSeries) {
+            return (aName.season ?: 1) == (bName.season ?: 1) &&
+                aName.episode != null &&
+                aName.episode == bName.episode &&
+                aName.episodePart == bName.episodePart
+        }
+        return aName.part == bName.part
     }
 
     /**
@@ -131,9 +165,9 @@ object VideoCopies {
     fun resumeOf(item: MediaItem, records: List<ResumeRecord>): ResumeRecord? {
         val newest = records
             .filter { sameVideo(item, it) }
-            .maxWithOrNull(compareBy<ResumeRecord> { it.updatedAt }.thenBy { it.chatId == item.chatId && it.messageId == item.messageId })
+            .maxWithOrNull(compareBy<ResumeRecord> { it.updatedAt }.thenBy { it.progressKey == item.progressKey })
             ?: return null
-        if (newest.chatId == item.chatId && newest.messageId == item.messageId) return newest
+        if (newest.progressKey == item.progressKey) return newest
         val at = carryOver(newest.positionMs, newest.durationMs, item.durationSec * 1000L) ?: return null
         return newest.copy(positionMs = at)
     }

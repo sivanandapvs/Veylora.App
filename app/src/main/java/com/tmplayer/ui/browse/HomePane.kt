@@ -633,7 +633,8 @@ internal fun HomePane(
                             onPlay = onPlayNow,
                             onDetails = { pick ->
                                 val series = pick.series
-                                if (series != null) opened.open(series) else onHoldMedia(pick.item, chatTitle(pick.item.chatId))
+                                val source = if (pick.item.identity is com.tmplayer.data.MediaIdentity.TorBox) "TorBox" else chatTitle(pick.item.chatId)
+                                if (series != null) opened.open(series) else onHoldMedia(pick.item, source)
                             },
                         )
                         // The app's mark and name in the picture's top corner, under the status
@@ -667,6 +668,7 @@ internal fun HomePane(
                                 },
                                 playFocus = tvPlayFocus,
                                 header = if (touch) null else tvHeader?.let { heading -> { heading(true) } },
+                                catalogHome = catalogHome,
                             )
                             if (touch) {
                                 val sideways = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
@@ -872,7 +874,9 @@ internal fun HomePane(
                     }
                 }
                 catalogShelves(catalogHome, start)
-                if (catalogHome == null) discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end) }
+                if (catalogHome == null || catalogHome.titles.isEmpty()) {
+                    discovery?.let { engine -> homeDiscovery(engine, s.messages.tag, start, end, catalogHome = catalogHome) }
+                }
                 // Where the starred chats' rows would be, a card saying how to get them; otherwise a
                 // Home of Continue watching alone gives no clue that it could hold more. Never
                 // focusable: the remote has nothing to do here, and the way to star a chat is in

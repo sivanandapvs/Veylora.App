@@ -338,7 +338,9 @@ object ResumeSync {
             }
             val listChanges = watched.applySync(filteredApply) + watched.lists.mergeIn(merged.lists) +
                 (bookmarks?.applySync(filteredApply.bookmarksIn, filteredApply.bookmarksOut) ?: 0) +
-                settings.applySyncedCorrections(filteredApply.correctionsIn, filteredApply.correctionsOut)
+                settings.applySyncedCorrections(filteredApply.correctionsIn, filteredApply.correctionsOut) +
+                settings.applySyncedCatalogPreferences(filteredApply.catalogPreferencesIn, filteredApply.catalogPrefsAtIn) +
+                settings.applySyncedCustomCatalogs(filteredApply.customCatalogsIn, filteredApply.customCatalogsOut, myId)
             settings.applySyncedFavourites(filteredApply.favouritesIn, filteredApply.favouritesOut)
             received += imported.size + listChanges + filteredApply.favouritesIn.size + filteredApply.favouritesOut.size
             heal(watched, repository, budget, ::chatTitle)

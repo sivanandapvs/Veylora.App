@@ -1,5 +1,6 @@
 package com.tmplayer.data
 
+import kotlinx.serialization.encodeToString
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -16,6 +17,7 @@ enum class SyncList(val code: String) {
     Favourite("favourite"),
     Bookmark("bookmark"),
     Correction("correction"),
+    Catalog("catalog"),
     ;
 
     companion object {
@@ -58,6 +60,9 @@ data class SyncDocument(
     val lists: NamedLists = NamedLists(),
     val bookmarks: List<SyncBookmark> = emptyList(),
     val corrections: List<SyncCorrection> = emptyList(),
+    val catalogPreferences: CatalogPreferences? = null,
+    val catalogPrefsAt: Long = 0L,
+    val customCatalogs: List<CatalogCustom> = emptyList(),
     val version: Int = SyncDocuments.VERSION,
 )
 
@@ -76,8 +81,9 @@ data class SyncDropped(
     val listEntries: Int = 0,
     val bookmarks: Int = 0,
     val corrections: Int = 0,
+    val customCatalogs: Int = 0,
 ) {
-    val total: Int get() = resume + watched + watchLater + removals + listEntries + bookmarks + corrections
+    val total: Int get() = resume + watched + watchLater + removals + listEntries + bookmarks + corrections + customCatalogs
 
     operator fun plus(other: SyncDropped) = SyncDropped(
         resume + other.resume,
@@ -87,6 +93,7 @@ data class SyncDropped(
         listEntries + other.listEntries,
         bookmarks + other.bookmarks,
         corrections + other.corrections,
+        customCatalogs + other.customCatalogs,
     )
 }
 
@@ -105,9 +112,17 @@ data class SyncApply(
     val bookmarksOut: Map<String, Long> = emptyMap(),
     val correctionsIn: List<SyncCorrection> = emptyList(),
     val correctionsOut: Map<String, Long> = emptyMap(),
+    val catalogPreferencesIn: CatalogPreferences? = null,
+    val catalogPrefsAtIn: Long = 0L,
+    val customCatalogsIn: List<CatalogCustom> = emptyList(),
+    val customCatalogsOut: Map<String, Long> = emptyMap(),
 ) {
-    val received: Int get() = resumeIn.size + watchedIn.size + laterIn.size + favouritesIn.size + bookmarksIn.size + correctionsIn.size
-    val removing: Int get() = resumeOut.size + watchedOut.size + laterOut.size + favouritesOut.size + bookmarksOut.size + correctionsOut.size
+    val received: Int
+        get() = resumeIn.size + watchedIn.size + laterIn.size + favouritesIn.size +
+            bookmarksIn.size + correctionsIn.size + (if (catalogPreferencesIn != null) 1 else 0) + customCatalogsIn.size
+    val removing: Int
+        get() = resumeOut.size + watchedOut.size + laterOut.size + favouritesOut.size +
+            bookmarksOut.size + correctionsOut.size + customCatalogsOut.size
     val nothing: Boolean get() = received + removing == 0
 }
 
@@ -119,17 +134,21 @@ data class SyncBase(
 
 object SyncDocuments {
 
-    const val VERSION = 3
+    const val VERSION = 4
+    const val V3_VERSION = 3
     const val LISTLESS_VERSION = 1
     const val LISTS_VERSION = 2
     const val MAX_BOOKMARKS = 2_000
     const val MAX_CORRECTIONS = 1_000
+    const val MAX_CUSTOM_CATALOGS = 200
     const val MAX_SKEW_MS = 24 * 60 * 60 * 1000L
 
     const val CORRECTION_AT_PREFIX = "fixat_"
     const val CORRECTION_REMOVAL_PREFIX = "xfix_"
     const val BOOKMARK_AT_PREFIX = "bt_"
     const val BOOKMARK_REMOVAL_PREFIX = "xb_"
+    const val CATALOG_PREFS_AT_KEY = "catalog_prefs_at"
+    const val CATALOG_REMOVAL_PREFIX = "xcat_"
 
     const val FORMAT = "tmplayer-sync"
     const val VEYLORA_FORMAT = "veylora-sync"
@@ -182,6 +201,16 @@ object SyncDocuments {
             addAll(storedRemovals(watched))
             addAll(extraRemovals(settings, bookmarks))
         }
+        val rawCatalogPrefs = settings["catalog_preferences"] as? String
+        val catalogPrefsAt = (settings[CATALOG_PREFS_AT_KEY] as? Long)?.coerceAtLeast(0L) ?: 0L
+        val catalogPrefs = rawCatalogPrefs?.let { raw ->
+            portableCatalogPreferences(catalogDecode(raw, CatalogPreferences()), catalogPrefsAt)
+        }
+        val customCatalogs = (settings["catalog_custom"] as? String)?.let { raw ->
+            catalogDecode(raw, emptyList<CatalogCustom>()).mapNotNull { portableCatalogCustom(it) }
+                .sortedWith(compareByDescending<CatalogCustom> { it.updatedAt }.thenBy { it.id })
+                .take(MAX_CUSTOM_CATALOGS)
+        }.orEmpty()
         return SyncDocument(
             account = account,
             updatedAt = now,
@@ -194,6 +223,9 @@ object SyncDocuments {
             lists = strip(NamedListKeys.read(watched)),
             bookmarks = bookmarksOf(bookmarks),
             corrections = correctionsOf(settings),
+            catalogPreferences = catalogPrefs,
+            catalogPrefsAt = catalogPrefs?.updatedAt ?: catalogPrefsAt,
+            customCatalogs = customCatalogs,
         )
     }
 
@@ -232,8 +264,15 @@ object SyncDocuments {
         }
         for ((name, value) in settings) {
             val at = (value as? Long)?.takeIf { it > 0 } ?: continue
-            val key = name.removePrefixOrNull(CORRECTION_REMOVAL_PREFIX) ?: continue
-            if (validKey(SyncList.Correction, key)) add(SyncRemoval(SyncList.Correction, key, at))
+            val correctionKey = name.removePrefixOrNull(CORRECTION_REMOVAL_PREFIX)
+            if (correctionKey != null && validKey(SyncList.Correction, correctionKey)) {
+                add(SyncRemoval(SyncList.Correction, correctionKey, at))
+                continue
+            }
+            val catalogKey = name.removePrefixOrNull(CATALOG_REMOVAL_PREFIX)
+            if (catalogKey != null && validKey(SyncList.Catalog, catalogKey)) {
+                add(SyncRemoval(SyncList.Catalog, catalogKey, at))
+            }
         }
     }
 
@@ -293,6 +332,7 @@ object SyncDocuments {
         SyncList.Favourite -> key.toLongOrNull() != null
         SyncList.WatchLater -> key.length in 3..300 && ('_' in key || key.startsWith("torbox:"))
         SyncList.Resume, SyncList.Watched, SyncList.Correction -> validVideoKey(key)
+        SyncList.Catalog -> key.isNotBlank() && key.length <= 80 && key.none(Char::isWhitespace)
         SyncList.Bookmark -> {
             val markId = key.substringAfterLast('_').toLongOrNull()
             val videoKey = key.substringBeforeLast('_', "")
@@ -300,9 +340,68 @@ object SyncDocuments {
         }
     }
 
+    internal fun portableCatalogPreferences(
+        prefs: CatalogPreferences,
+        fallbackAt: Long = 0L,
+    ): CatalogPreferences {
+        val region = prefs.region.trim().uppercase().takeIf { it in Catalogs.regions } ?: "IN"
+        return CatalogPreferences(
+            enabled = prefs.enabled.asSequence().map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(300).toSet(),
+            hidden = prefs.hidden.asSequence().map { it.trim().take(100) }.filter { it.isNotEmpty() }.take(400).toSet(),
+            order = prefs.order.asSequence().map { it.trim().take(100) }.filter { it.isNotEmpty() }.distinct().take(400).toList(),
+            sorts = prefs.sorts.entries.take(400).associate { (k, v) -> k.trim().take(100) to v }.filterKeys { it.isNotEmpty() },
+            region = region,
+            minimumRating = prefs.minimumRating.coerceIn(0.0, 10.0),
+            updatedAt = maxOf(prefs.updatedAt, fallbackAt).coerceAtLeast(0L),
+        )
+    }
+
+    private fun portablePoster(url: String?): String? {
+        val clean = url?.trim()?.take(500).orEmpty()
+        return clean.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    private fun portableCatalogTitle(title: CatalogTitle): CatalogTitle = title.copy(
+        sourceKey = title.sourceKey.trim().take(200),
+        title = title.title.trim().take(TITLE_MAX * 2).trim(),
+        workKey = title.workKey.trim().take(200),
+        poster = portablePoster(title.poster),
+        language = title.language?.trim()?.take(16)?.ifEmpty { null },
+        countries = title.countries.asSequence().map { it.trim().uppercase().take(4) }.filter { it.isNotEmpty() }.take(20).toSet(),
+        genres = title.genres.asSequence().map { it.trim().take(40) }.filter { it.isNotEmpty() }.take(20).toSet(),
+        providers = title.providers.asSequence().map { it.trim().take(40) }.filter { it.isNotEmpty() }.take(30).toSet(),
+        releases = title.releases.asSequence().map { it.trim().take(16) }.filter { it.isNotEmpty() }.take(20).toSet(),
+        fingerprint = "",
+        checkedAt = 0L,
+    )
+
+    internal fun portableCatalogCustom(catalog: CatalogCustom): CatalogCustom? {
+        val id = catalog.id.trim().take(80)
+        val name = catalog.name.trim().take(TITLE_MAX * 2).trim()
+        if (id.isEmpty() || name.isEmpty() || id.any(Char::isWhitespace)) return null
+        return CatalogCustom(
+            id = id,
+            owner = catalog.owner.trim().take(80),
+            name = name,
+            description = catalog.description.trim().take(500),
+            artwork = portablePoster(catalog.artwork).orEmpty(),
+            type = catalog.type,
+            visibility = catalog.visibility,
+            allowedProfiles = catalog.allowedProfiles.asSequence().map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(50).toSet(),
+            members = catalog.members.asSequence().map { it.trim().take(200) }.filter { it.isNotEmpty() }.take(2_000).toSet(),
+            sharedWorks = catalog.sharedWorks.asSequence().map { it.trim().take(200) }.filter { it.isNotEmpty() }.take(2_000).toSet(),
+            references = catalog.references.entries.take(1_000).associate { (k, v) -> k.trim().take(200) to portableCatalogTitle(v) }.filterKeys { it.isNotEmpty() },
+            unavailableMembers = catalog.unavailableMembers.entries.take(2_000).associate { (k, v) -> k.trim().take(200) to portableCatalogTitle(v) }.filterKeys { it.isNotEmpty() },
+            exclusiveFrom = catalog.exclusiveFrom.asSequence().map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(100).toSet(),
+            searchable = catalog.searchable,
+            updatedAt = catalog.updatedAt.coerceAtLeast(0L),
+        )
+    }
+
     internal fun clamped(doc: SyncDocument, now: Long): SyncDocument {
         val limit = now + MAX_SKEW_MS
         fun t(at: Long) = if (at > limit) now else at
+        val prefsAt = t(maxOf(doc.catalogPrefsAt, doc.catalogPreferences?.updatedAt ?: 0L))
         return doc.copy(
             resume = doc.resume.map { if (it.updatedAt > limit) it.copy(updatedAt = now) else it },
             watched = doc.watched.map { if (it.watchedAt > limit) it.copy(watchedAt = now) else it },
@@ -311,6 +410,9 @@ object SyncDocuments {
             removed = doc.removed.map { if (it.at > limit) it.copy(at = now) else it },
             bookmarks = doc.bookmarks.map { if (it.at > limit) it.copy(at = now) else it },
             corrections = doc.corrections.map { if (it.at > limit) it.copy(at = now) else it },
+            catalogPreferences = doc.catalogPreferences?.let { if (it.updatedAt != prefsAt) it.copy(updatedAt = prefsAt) else it },
+            catalogPrefsAt = prefsAt,
+            customCatalogs = doc.customCatalogs.map { if (it.updatedAt > limit) it.copy(updatedAt = now) else it },
         )
     }
 
@@ -381,9 +483,26 @@ object SyncDocuments {
             .sortedWith(compareByDescending<SyncCorrection> { it.at }.thenBy { it.key })
         val corrections = correctionsAll.take(MAX_CORRECTIONS)
 
+        val customCatalogsAll = (a.customCatalogs + b.customCatalogs)
+            .groupBy { it.id }
+            .mapNotNull { (id, all) ->
+                all.filter { it.updatedAt >= removedAt(SyncList.Catalog, id) }
+                    .maxWithOrNull(compareBy<CatalogCustom>({ it.updatedAt }, { it.members.size + it.sharedWorks.size + it.references.size }).thenBy { it.name })
+            }
+            .sortedWith(compareByDescending<CatalogCustom> { it.updatedAt }.thenBy { it.id })
+        val customCatalogs = customCatalogsAll.take(MAX_CUSTOM_CATALOGS)
+
+        val mergedPrefsHolder = listOfNotNull(
+            a.catalogPreferences?.let { maxOf(it.updatedAt, a.catalogPrefsAt) to it },
+            b.catalogPreferences?.let { maxOf(it.updatedAt, b.catalogPrefsAt) to it },
+        ).maxWithOrNull(compareBy<Pair<Long, CatalogPreferences>>({ it.first }, { it.second.enabled.size + it.second.order.size }))
+        val mergedPrefsAt = maxOf(a.catalogPrefsAt, b.catalogPrefsAt, mergedPrefsHolder?.first ?: 0L)
+        val mergedPrefs = mergedPrefsHolder?.second?.copy(updatedAt = mergedPrefsHolder.first)
+
         val live: Map<Pair<SyncList, String>, Long> = buildMap {
             bookmarks.forEach { put(SyncList.Bookmark to it.key, it.at) }
             corrections.forEach { put(SyncList.Correction to it.key, it.at) }
+            customCatalogs.forEach { put(SyncList.Catalog to it.id, it.updatedAt) }
             resume.forEach { put(SyncList.Resume to it.progressKey, it.updatedAt) }
             watched.forEach { put(SyncList.Watched to it.key, it.watchedAt) }
             later.forEach { put(SyncList.WatchLater to it.id, it.addedAt) }
@@ -409,6 +528,9 @@ object SyncDocuments {
             lists = lists,
             bookmarks = bookmarks,
             corrections = corrections,
+            catalogPreferences = mergedPrefs,
+            catalogPrefsAt = mergedPrefsAt,
+            customCatalogs = customCatalogs,
         )
         val dropped = SyncDropped(
             resume = resumeAll.size - resume.size,
@@ -417,6 +539,7 @@ object SyncDocuments {
             removals = removalsAll.size - removed.size,
             bookmarks = bookmarksAll.size - bookmarks.size,
             corrections = correctionsAll.size - corrections.size,
+            customCatalogs = customCatalogsAll.size - customCatalogs.size,
         )
         return doc to dropped
     }
@@ -510,9 +633,29 @@ object SyncDocuments {
             if (at > mine.at) key to at else null
         }.toMap()
 
+        val localCatalogAt = maxOf(local.catalogPrefsAt, local.catalogPreferences?.updatedAt ?: 0L)
+        val mergedCatalogAt = maxOf(merged.catalogPrefsAt, merged.catalogPreferences?.updatedAt ?: 0L)
+        val catalogPreferencesIn = merged.catalogPreferences?.takeIf { mergedPrefs ->
+            local.catalogPreferences == null || (mergedCatalogAt > localCatalogAt && mergedPrefs != local.catalogPreferences)
+        }
+        val catalogPrefsAtIn = if (catalogPreferencesIn != null) mergedCatalogAt else 0L
+
+        val localCustom = local.customCatalogs.associateBy { it.id }
+        val mergedCustom = merged.customCatalogs.associateBy { it.id }
+        val customCatalogsIn = merged.customCatalogs.filter { m ->
+            val mine = localCustom[m.id]
+            mine == null || mine.updatedAt < m.updatedAt
+        }
+        val customCatalogsOut = localCustom.mapNotNull { (id, mine) ->
+            if (id in mergedCustom) return@mapNotNull null
+            val at = removedAt(SyncList.Catalog, id) ?: return@mapNotNull null
+            if (at > mine.updatedAt) id to at else null
+        }.toMap()
+
         return SyncApply(
             resumeIn, resumeOut, watchedIn, watchedOut, laterIn, laterOut, favouritesIn, favouritesOut,
             bookmarksIn, bookmarksOut, correctionsIn, correctionsOut,
+            catalogPreferencesIn, catalogPrefsAtIn, customCatalogsIn, customCatalogsOut,
         )
     }
 
@@ -554,6 +697,10 @@ object SyncDocuments {
                 val n = quarter(doc.corrections.size)
                 doc.copy(corrections = doc.corrections.sortedByDescending { it.at }.dropLast(n)) to SyncDropped(corrections = n)
             }
+            doc.customCatalogs.isNotEmpty() -> {
+                val n = quarter(doc.customCatalogs.size)
+                doc.copy(customCatalogs = doc.customCatalogs.sortedByDescending { it.updatedAt }.dropLast(n)) to SyncDropped(customCatalogs = n)
+            }
             doc.bookmarks.isNotEmpty() -> {
                 val n = quarter(doc.bookmarks.size)
                 doc.copy(bookmarks = doc.bookmarks.sortedByDescending { it.at }.dropLast(n)) to SyncDropped(bookmarks = n)
@@ -573,9 +720,17 @@ object SyncDocuments {
 
     internal fun json(doc: SyncDocument): JSONObject = JSONObject().apply {
         put("format", FORMAT)
+        val hasCatalog = doc.catalogPreferences != null || doc.customCatalogs.isNotEmpty() ||
+            doc.removed.any { it.list == SyncList.Catalog }
         val extras = doc.bookmarks.isNotEmpty() || doc.corrections.isNotEmpty() ||
             doc.removed.any { it.list == SyncList.Bookmark || it.list == SyncList.Correction }
-        put("version", if (extras) VERSION else if (doc.lists.isEmpty) LISTLESS_VERSION else LISTS_VERSION)
+        val docVersion = when {
+            hasCatalog -> VERSION
+            extras -> V3_VERSION
+            doc.lists.isEmpty -> LISTLESS_VERSION
+            else -> LISTS_VERSION
+        }
+        put("version", docVersion)
         put("account", doc.account)
         put("updatedAt", doc.updatedAt)
         put("app", doc.appVersion)
@@ -615,6 +770,13 @@ object SyncDocuments {
                     },
                 ),
             )
+        }
+        doc.catalogPreferences?.let { prefs ->
+            put("catalogPreferences", JSONObject(catalogJson.encodeToString(prefs)))
+            put("catalogPrefsAt", maxOf(prefs.updatedAt, doc.catalogPrefsAt))
+        }
+        if (doc.customCatalogs.isNotEmpty()) {
+            put("customCatalogs", JSONArray(doc.customCatalogs.map { JSONObject(catalogJson.encodeToString(it)) }))
         }
     }
 
@@ -686,6 +848,19 @@ object SyncDocuments {
                     val fix = (json.opt("fix") as? String)?.take(1_000) ?: return@mapNotNull null
                     val at = (json.opt("at") as? Number)?.toLong() ?: 0L
                     stripCorrection(VideoCorrection.decode(fix))?.let { SyncCorrection(chat, msg, it.encode(), at, torBox) }
+                },
+                catalogPreferences = root.optJSONObject("catalogPreferences")?.let { json ->
+                    val raw = json.toString()
+                    val decoded = runCatching { catalogJson.decodeFromString<CatalogPreferences>(raw) }.getOrNull()
+                        ?: return@let null
+                    val at = (root.opt("catalogPrefsAt") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                    portableCatalogPreferences(decoded, at)
+                },
+                catalogPrefsAt = (root.opt("catalogPrefsAt") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
+                customCatalogs = Backups.objects(root.optJSONArray("customCatalogs")).take(MAX_CUSTOM_CATALOGS * 2).mapNotNull { json ->
+                    runCatching { catalogJson.decodeFromString<CatalogCustom>(json.toString()) }
+                        .getOrNull()
+                        ?.let(::portableCatalogCustom)
                 },
                 version = VERSION,
             ),

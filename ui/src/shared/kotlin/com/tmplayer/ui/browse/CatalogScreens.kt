@@ -1,56 +1,145 @@
 package com.tmplayer.ui.browse
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.tmplayer.data.*
+import com.tmplayer.data.Accounts
+import com.tmplayer.data.AccountStamp
+import com.tmplayer.data.AddedChats
+import com.tmplayer.data.AddedChoice
+import com.tmplayer.data.CatalogBrowse
+import com.tmplayer.data.CatalogCustom
+import com.tmplayer.data.CatalogDefinition
+import com.tmplayer.data.CatalogGroup
+import com.tmplayer.data.CatalogPreferences
+import com.tmplayer.data.CatalogRepository
+import com.tmplayer.data.CatalogShelfEntry
+import com.tmplayer.data.CatalogSort
+import com.tmplayer.data.CatalogSyncReport
+import com.tmplayer.data.CatalogSynchronizer
+import com.tmplayer.data.CatalogTitle
+import com.tmplayer.data.CatalogType
+import com.tmplayer.data.CatalogVisibility
+import com.tmplayer.data.Catalogs
+import com.tmplayer.data.HomeRow
+import com.tmplayer.data.KidsLock
+import com.tmplayer.data.MediaIdentity
+import com.tmplayer.data.MediaItem
+import com.tmplayer.data.Profile
+import com.tmplayer.data.SettingsStore
+import com.tmplayer.data.ShelfEntry
+import com.tmplayer.data.Td
+import com.tmplayer.data.catalogLocalTitle
+import com.tmplayer.data.catalogPrincipal
+import com.tmplayer.data.catalogSource
 import com.tmplayer.online.KnownMedia
 import com.tmplayer.online.MetaKind
+import com.tmplayer.online.MetaMatch
 import com.tmplayer.online.MetaProvider
 import com.tmplayer.online.MetaRef
 import com.tmplayer.online.OnlineMetadata
 import com.tmplayer.ui.components.Cover
 import com.tmplayer.ui.components.PosterArt
+import com.tmplayer.ui.components.ProgressLine
+import com.tmplayer.ui.components.TileBadge
+import com.tmplayer.ui.i18n.LocalStrings
+import com.tmplayer.ui.icons.TmIcons
 import com.tmplayer.ui.online.MetaPicture
+import com.tmplayer.ui.theme.Corner
+import com.tmplayer.ui.theme.Tone
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
 
 internal data class CatalogPage(val id: String, val type: CatalogType)
 private const val PAGE_SIZE = 36
+private val QUICK_REGIONS = listOf("IN", "US", "GB", "CA", "AU", "DE", "FR", "JP", "KR")
 
 class CatalogHome internal constructor(
     internal val repository: CatalogRepository,
     internal val preferences: CatalogPreferences,
     internal val browse: CatalogBrowse,
     internal val inventory: Map<String, MediaItem>,
-    internal val titles: List<CatalogTitle>,
+    val titles: List<CatalogTitle>,
     internal val custom: List<CatalogCustom>,
     internal val profiles: List<Profile>,
     internal val report: CatalogSyncReport,
@@ -61,8 +150,40 @@ class CatalogHome internal constructor(
     internal val cancel: () -> Unit,
     internal val play: (MediaItem) -> Unit,
     internal val navigation: CatalogNavigation,
+    internal val progress: Map<String, Float> = emptyMap(),
 ) {
     internal fun open(id: String, type: CatalogType) { navigation.opened = CatalogPage(id, type) }
+
+    fun openSettings() { navigation.settings = true }
+
+    fun openCategories() { navigation.categories = true }
+
+    fun matchLibrary(tmdbId: String, kind: MetaKind, title: String, year: Int?): CatalogTitle? {
+        val workKey = MetaRef.matchKey(MetaProvider.Tmdb, kind, tmdbId)
+        val exact = titles.filter { it.workKey == workKey }
+        if (exact.isNotEmpty()) {
+            return exact.firstOrNull { it.sourceKey in inventory } ?: exact.first()
+        }
+        val expectedType = if (kind == MetaKind.Film) CatalogType.Movies else CatalogType.Series
+        val normalized = MetaMatch.normalise(title)
+        if (normalized.isBlank()) return null
+        val byTitle = titles.filter { candidate ->
+            candidate.type == expectedType &&
+                MetaMatch.normalise(candidate.title) == normalized &&
+                (year == null || candidate.year == null || candidate.year == year)
+        }
+        return byTitle.firstOrNull { it.sourceKey in inventory } ?: byTitle.firstOrNull()
+    }
+
+    suspend fun playDiscoveryTitle(title: CatalogTitle): Boolean {
+        inventory[title.sourceKey]?.let { item ->
+            play(item)
+            return true
+        }
+        val resolved = repository.resolveTelegram(title) ?: return false
+        play(resolved)
+        return true
+    }
 
     fun libraryItems(id: String, items: List<MediaItem>): List<MediaItem> =
         if (browse.filtersShelf(id)) items.filter { browse.visibleInShelf(id, it) } else items
@@ -108,6 +229,15 @@ class CatalogHome internal constructor(
 
     @Composable
     fun Overlay() {
+        val pendingRequest by CatalogRequests.pending.collectAsState()
+        LaunchedEffect(pendingRequest) {
+            when (CatalogRequests.take()) {
+                CatalogScreenRequest.Categories -> navigation.categories = true
+                CatalogScreenRequest.Settings -> navigation.settings = true
+                null -> Unit
+            }
+        }
+        if (navigation.categories) CatalogCategories(this) { navigation.categories = false }
         if (navigation.settings) CatalogSettings(this) { navigation.settings = false }
         val page = navigation.opened
         if (page != null) CatalogDetails(this, page.id, page.type) { navigation.opened = null }
@@ -226,6 +356,9 @@ private fun catalogHomeForProfile(
             (current + saved).filter(allowedTitle)
         }
     }
+    val progressMap = remember(history) {
+        history.associate { catalogSource(it.toMediaItem()) to it.fraction }
+    }
     val initialBrowse = remember(principal) { CatalogBrowse(principal, CatalogPreferences(), emptyList(), emptyList()) }
     val visibleTitles = remember(titles, allowed, needsRegion) {
         titles.filter(allowedTitle).map { if (needsRegion) it.copy(providers = emptySet()) else it }
@@ -242,8 +375,24 @@ private fun catalogHomeForProfile(
     }
     val play by rememberUpdatedState(onPlay)
     val navigation = remember { CatalogNavigation() }
-    return CatalogHome(repository, preferences, browse, inventory, visibleTitles, custom, profiles,
-        index.report, sync.running, sync.processed, sync.error, start, { sync.job?.cancel() }, { play(it) }, navigation)
+    return CatalogHome(
+        repository = repository,
+        preferences = preferences,
+        browse = browse,
+        inventory = inventory,
+        titles = visibleTitles,
+        custom = custom,
+        profiles = profiles,
+        report = index.report,
+        running = sync.running,
+        processed = sync.processed,
+        error = sync.error,
+        sync = start,
+        cancel = { sync.job?.cancel() },
+        play = { play(it) },
+        navigation = navigation,
+        progress = progressMap,
+    )
 }
 
 private class CatalogSyncWork(private val stamp: AccountStamp, private val principal: String) {
@@ -265,50 +414,110 @@ private class CatalogSyncWork(private val stamp: AccountStamp, private val princ
     }
 }
 
+enum class CatalogScreenRequest { Categories, Settings }
+
+object CatalogRequests {
+    private val _pending = MutableStateFlow<CatalogScreenRequest?>(null)
+    val pending: StateFlow<CatalogScreenRequest?> = _pending.asStateFlow()
+
+    fun askCategories() { _pending.value = CatalogScreenRequest.Categories }
+
+    fun askSettings() { _pending.value = CatalogScreenRequest.Settings }
+
+    fun take(): CatalogScreenRequest? = _pending.value.also { _pending.value = null }
+}
+
 internal class CatalogNavigation {
     var settings by mutableStateOf(false)
+    var categories by mutableStateOf(false)
     var opened by mutableStateOf<CatalogPage?>(null)
 }
 
 fun LazyListScope.catalogShelves(home: CatalogHome?, side: Dp) {
     if (home == null) return
     item("catalog-settings") {
-        TextButton(onClick = { home.navigation.settings = true }, modifier = Modifier.padding(horizontal = side)) {
-            Text("Catalog Settings")
+        val s = LocalStrings.current
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = side, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = { home.openSettings() },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(TmIcons.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.catalogsSettingsTitle)
+            }
+            OutlinedButton(
+                onClick = { home.openCategories() },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(TmIcons.Grid, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.catalogsCategoriesHeading)
+            }
         }
     }
-    for (type in listOf(CatalogType.Movies, CatalogType.Series)) {
-        for (definition in home.browse.ordered(type)) {
-            val id = definition.id
-            item("catalog/$id/$type") {
-                val titles by catalogResults(home.browse, id, type)
-                val shelf = titles ?: emptyList()
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = side),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(catalogName(definition, type), style = MaterialTheme.typography.titleLarge)
-                            if (definition.group == CatalogGroup.OTT) {
-                                Text("Availability from JustWatch", style = MaterialTheme.typography.labelSmall)
-                            }
+    for (entry in home.browse.orderedAll()) {
+        val definition = entry.definition
+        val id = definition.id
+        val type = entry.type
+        item("catalog/$id/$type") {
+            val s = LocalStrings.current
+            val titles by catalogResults(home.browse, id, type)
+            val shelf = titles ?: emptyList()
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = side),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            catalogName(definition, type),
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Tone.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (definition.group == CatalogGroup.OTT) {
+                            Text(
+                                s.catalogsOttAttribution(region = home.preferences.region),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Tone.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        TextButton(onClick = { home.open(id, type) }) { Text("See All") }
                     }
-                    when {
-                        titles == null || (shelf.isEmpty() && home.running) -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = side))
-                        shelf.isEmpty() -> Text(emptyMessage(definition), Modifier.padding(horizontal = side))
-                        else -> LazyRow(
-                            contentPadding = PaddingValues(horizontal = side),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(shelf.take(16), key = { it.workKey }) { title ->
-                                val item = home.inventory[title.sourceKey]
-                                CatalogPoster(title, item, Modifier.width(108.dp)) {
-                                    if (item == null) home.open(id, type) else home.play(item)
-                                }
+                    TextButton(onClick = { home.open(id, type) }) { Text(s.homeSeeAll) }
+                }
+                when {
+                    titles == null || (shelf.isEmpty() && home.running) ->
+                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = side))
+                    shelf.isEmpty() -> Text(
+                        emptyMessage(definition, home.preferences.region, s),
+                        Modifier.padding(horizontal = side),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Tone.muted,
+                    )
+                    else -> LazyRow(
+                        contentPadding = PaddingValues(horizontal = side),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(shelf.take(18), key = { "${it.workKey}:${it.sourceKey}" }) { title ->
+                            val item = home.inventory[title.sourceKey]
+                            CatalogPoster(
+                                title = title,
+                                item = item,
+                                progressFraction = home.progress[title.sourceKey] ?: 0f,
+                                modifier = Modifier.width(114.dp),
+                            ) {
+                                if (item == null) home.open(id, type) else home.play(item)
                             }
                         }
                     }
@@ -321,8 +530,8 @@ fun LazyListScope.catalogShelves(home: CatalogHome?, side: Dp) {
 private fun catalogName(definition: CatalogDefinition, type: CatalogType) =
     if (type == CatalogType.Both) definition.name else "${definition.name} ${type.name}"
 
-private fun emptyMessage(definition: CatalogDefinition) = if (definition.group == CatalogGroup.OTT)
-    "No confirmed availability for indexed titles in this region." else "No matching titles."
+private fun emptyMessage(definition: CatalogDefinition, region: String, s: com.tmplayer.i18n.Messages) =
+    if (definition.group == CatalogGroup.OTT) s.catalogsEmptyOtt(region = region) else s.catalogsEmptyMatching
 
 @Composable
 private fun catalogResults(
@@ -337,17 +546,19 @@ private fun catalogResults(
 
 @Composable
 private fun CatalogWindow(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val s = LocalStrings.current
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val first = remember { FocusRequester() }
         Surface(
-            Modifier.widthIn(max = 960.dp).fillMaxWidth(0.96f).fillMaxHeight(0.94f),
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
+            Modifier.widthIn(max = 980.dp).fillMaxWidth(0.96f).fillMaxHeight(0.94f),
+            color = Tone.surface,
+            contentColor = Tone.text,
+            shape = RoundedCornerShape(Corner.ExtraLarge),
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                    TextButton(onClose, Modifier.focusRequester(first)) { Text("Close") }
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, color = Tone.text)
+                    TextButton(onClose, Modifier.focusRequester(first)) { Text(s.catalogsClose) }
                 }
                 content()
             }
@@ -357,21 +568,156 @@ private fun CatalogWindow(title: String, onClose: () -> Unit, content: @Composab
 }
 
 @Composable
-private fun CatalogPoster(title: CatalogTitle, item: MediaItem?, modifier: Modifier = Modifier, action: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    OutlinedCard(onClick = action, modifier = modifier, shape = shape, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        PosterArt(item?.miniThumbnail, item?.thumbnailFileId ?: 0, Cover(title.title, null, 0), title.poster,
-            Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(shape))
-        Column(Modifier.padding(8.dp)) {
-            Text(title.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-            val facts = listOfNotNull(title.year?.toString(), title.rating?.let { "%.1f".format(it) }).joinToString(" · ")
-            if (facts.isNotEmpty()) Text(facts, style = MaterialTheme.typography.labelMedium)
+private fun CatalogPoster(
+    title: CatalogTitle,
+    item: MediaItem?,
+    progressFraction: Float = 0f,
+    modifier: Modifier = Modifier,
+    action: () -> Unit,
+) {
+    val s = LocalStrings.current
+    val formatter = s.messages.formatter
+    val shape = RoundedCornerShape(Corner.Large)
+    OutlinedCard(
+        onClick = action,
+        modifier = modifier,
+        shape = shape,
+        colors = CardDefaults.outlinedCardColors(containerColor = Tone.surface, contentColor = Tone.text),
+        border = BorderStroke(1.dp, Tone.outline),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(shape)) {
+            PosterArt(
+                item?.miniThumbnail,
+                item?.thumbnailFileId ?: 0,
+                Cover(title.title, null, 0),
+                title.poster,
+                Modifier.fillMaxSize(),
+            )
+            val cornerBadge = item?.qualityTags?.firstOrNull()
+                ?: if (item?.identity is MediaIdentity.TorBox) s.homeProviderTorbox else null
+            if (cornerBadge != null) {
+                TileBadge(cornerBadge, Modifier.align(Alignment.TopStart).padding(6.dp))
+            }
+            title.rating?.takeIf { it > 0.0 }?.let { score ->
+                TileBadge(
+                    "★ ${formatter.decimal(score, 1)}",
+                    Modifier.align(Alignment.TopEnd).padding(6.dp),
+                )
+            }
+            if (progressFraction > 0f) {
+                ProgressLine(progressFraction, Modifier.align(Alignment.BottomCenter), inset = 6.dp)
+            }
+        }
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title.title,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Tone.text,
+            )
+            val detailParts = buildList {
+                title.year?.let { add(formatter.number(it)) }
+                title.genres.firstOrNull()?.let { add(it) }
+                item?.durationSec?.takeIf { it > 0 }?.let { add(formatter.duration(it.toLong())) }
+            }
+            if (detailParts.isNotEmpty()) {
+                Text(
+                    detailParts.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Tone.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CatalogCategories(home: CatalogHome, close: () -> Unit) {
+    val s = LocalStrings.current
+    var type by remember { mutableStateOf(CatalogType.Movies) }
+    val allDefs = remember(home.browse) { home.browse.definitions() }
+    val counts by produceState(emptyMap<String, Int>(), home.browse, type) {
+        value = withContext(Dispatchers.Default) {
+            allDefs.associate { it.id to home.browse.query(it.id, type).size }
+        }
+    }
+    CatalogWindow(s.catalogsCategoriesHeading, close) {
+        Text(s.catalogsCategoriesBlurb, style = MaterialTheme.typography.bodyMedium, color = Tone.muted)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            CatalogTypeChips(type, CatalogType.Both, includeBoth = true) { type = it }
+            TextButton(onClick = { home.openSettings() }) { Text(s.catalogsSettingsTitle) }
+        }
+        val groups = listOf(
+            CatalogGroup.Language to s.catalogsGroupLanguage,
+            CatalogGroup.Smart to s.catalogsGroupSmart,
+            CatalogGroup.OTT to "${s.catalogsGroupOtt} (${home.preferences.region})",
+            CatalogGroup.Default to s.catalogsGroupDefault,
+            CatalogGroup.Custom to s.catalogsGroupCustom,
+        )
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            groups.forEach { (group, groupLabel) ->
+                val defs = allDefs.filter { it.group == group }
+                if (defs.isEmpty()) return@forEach
+                item("cat-group-${group.name}") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Tone.surfaceHigh, contentColor = Tone.text),
+                        shape = RoundedCornerShape(Corner.Large),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(groupLabel, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                Surface(
+                                    color = Tone.surface,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, Tone.outline),
+                                ) {
+                                    Text(
+                                        s.messages.formatter.number(defs.size),
+                                        Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Tone.muted,
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                defs.forEach { def ->
+                                    val count = counts[def.id]
+                                    val enabled = def.id in home.preferences.enabled
+                                    FilterChip(
+                                        selected = enabled,
+                                        onClick = { home.open(def.id, type) },
+                                        label = {
+                                            val countText = count?.let { " · ${s.messages.formatter.number(it)}" }.orEmpty()
+                                            Text("${def.name}$countText")
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun CatalogDetails(home: CatalogHome, id: String, initialType: CatalogType, close: () -> Unit) {
+    val s = LocalStrings.current
     val definition = home.browse.definitions().firstOrNull { it.id == id } ?: return
     val custom = home.browse.customCatalog(id)
     var type by remember(id, initialType) { mutableStateOf(initialType) }
@@ -384,15 +730,29 @@ private fun CatalogDetails(home: CatalogHome, id: String, initialType: CatalogTy
     var limit by remember(id, type, search, sort) { mutableIntStateOf(PAGE_SIZE) }
     val results by catalogResults(home.browse, id, type, search, sort)
     CatalogWindow(catalogName(definition, type), close) {
-        Text(custom?.description?.ifBlank { definition.group.name } ?: definition.group.name)
+        Text(
+            custom?.description?.ifBlank { definition.group.label(s) } ?: definition.group.label(s),
+            color = Tone.muted,
+            style = MaterialTheme.typography.bodyMedium,
+        )
         custom?.artwork?.takeIf { it.startsWith("https://image.tmdb.org/t/p/") }?.let {
             MetaPicture(it, Modifier.size(48.dp, 72.dp))
         }
         if (definition.group == CatalogGroup.OTT) {
-            Text("Availability in ${home.preferences.region} · TMDB / JustWatch. Play through your connected library.")
+            Text(
+                s.catalogsOttAttribution(region = home.preferences.region),
+                style = MaterialTheme.typography.labelMedium,
+                color = Tone.muted,
+            )
         }
         CatalogTypeChips(type, custom?.type ?: CatalogType.Both) { type = it }
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("Search this catalog") }, singleLine = true)
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(s.catalogsSearchCatalog) },
+            singleLine = true,
+        )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(CatalogSort.entries) { choice ->
                 FilterChip(sort == choice, {
@@ -403,14 +763,16 @@ private fun CatalogDetails(home: CatalogHome, id: String, initialType: CatalogTy
         val matches = results
         when {
             matches == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            matches.isEmpty() -> Text(emptyMessage(definition))
+            matches.isEmpty() -> Text(emptyMessage(definition, home.preferences.region, s), color = Tone.muted)
             else -> LazyVerticalGrid(
-                GridCells.Adaptive(112.dp), Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                GridCells.Adaptive(114.dp),
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(matches.take(limit), key = { it.workKey }) { title ->
+                items(matches.take(limit), key = { "${it.workKey}:${it.sourceKey}" }) { title ->
                     val item = home.inventory[title.sourceKey]
-                    CatalogPoster(title, item) {
+                    CatalogPoster(title, item, home.progress[title.sourceKey] ?: 0f) {
                         if (item != null) home.play(item)
                         else if (!opening) scope.launch {
                             opening = true
@@ -426,50 +788,82 @@ private fun CatalogDetails(home: CatalogHome, id: String, initialType: CatalogTy
             }
         }
         if (matches != null && matches.size > limit) {
-            TextButton(onClick = { limit += PAGE_SIZE }) { Text("Load more · ${matches.size - limit} left") }
+            TextButton(onClick = { limit += PAGE_SIZE }) {
+                Text(s.catalogsLoadMore(count = matches.size - limit))
+            }
         }
         if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
         home.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
     selected?.let { title ->
         AlertDialog(
-            onDismissRequest = { selected = null }, title = { Text(title.title) },
-            text = { Text("No playable copy is available in your connected library.") },
-            confirmButton = { TextButton({ selected = null }) { Text("OK") } },
+            onDismissRequest = { selected = null },
+            title = { Text(title.title) },
+            text = { Text(s.catalogsUnavailableBody) },
+            confirmButton = { TextButton({ selected = null }) { Text(s.commonOk) } },
         )
     }
 }
 
 @Composable
-private fun CatalogTypeChips(selected: CatalogType, allowed: CatalogType, includeBoth: Boolean = true, onSelect: (CatalogType) -> Unit) {
-    val types = if (allowed == CatalogType.Both) CatalogType.entries.filter { includeBoth || it != CatalogType.Both } else listOf(allowed)
+private fun CatalogTypeChips(
+    selected: CatalogType,
+    allowed: CatalogType,
+    includeBoth: Boolean = true,
+    onSelect: (CatalogType) -> Unit,
+) {
+    val s = LocalStrings.current
+    val types = if (allowed == CatalogType.Both) {
+        CatalogType.entries.filter { includeBoth || it != CatalogType.Both }
+    } else listOf(allowed)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        types.forEach { type -> FilterChip(selected == type, { onSelect(type) }, { Text(type.name) }) }
+        types.forEach { type ->
+            val label = when (type) {
+                CatalogType.Both -> s.catalogsTypeBoth
+                CatalogType.Movies -> s.catalogsTypeMovies
+                CatalogType.Series -> s.catalogsTypeSeries
+            }
+            FilterChip(selected == type, { onSelect(type) }, { Text(label) })
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CatalogSettings(home: CatalogHome, close: () -> Unit) {
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     val prefs = home.preferences
     var type by remember { mutableStateOf(CatalogType.Movies) }
+    var orderFilter by remember { mutableStateOf<CatalogType?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var region by remember(prefs.region) { mutableStateOf(prefs.region) }
     var rating by remember(prefs.minimumRating) { mutableStateOf(prefs.minimumRating.toString()) }
     var editing by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
-    val ordered = home.browse.ordered(type, includeHidden = true)
-    val counts by produceState(emptyMap<String, Int>(), home.browse, type) {
-        value = withContext(Dispatchers.Default) { ordered.associate { it.id to home.browse.query(it.id, type).size } }
+
+    val orderedCombined = remember(home.browse, orderFilter) {
+        when (orderFilter) {
+            null -> home.browse.orderedAll(includeHidden = true)
+            CatalogType.Movies -> home.browse.ordered(CatalogType.Movies, includeHidden = true)
+                .map { CatalogShelfEntry(it, CatalogType.Movies) }
+            CatalogType.Series -> home.browse.ordered(CatalogType.Series, includeHidden = true)
+                .map { CatalogShelfEntry(it, CatalogType.Series) }
+            CatalogType.Both -> home.browse.orderedAll(includeHidden = true)
+        }
     }
-    CatalogWindow("Catalog Settings", close) {
+    val counts by produceState(emptyMap<String, Int>(), home.browse, type) {
+        value = withContext(Dispatchers.Default) {
+            home.browse.definitions().associate { it.id to home.browse.query(it.id, type).size }
+        }
+    }
+    CatalogWindow(s.catalogsSettingsTitle, close) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("Automatic", "Order and Hide", "Custom").withIndex().toList()) { (i, name) ->
+            items(listOf(s.catalogsAutomatic, s.catalogsOrderAndHide, s.catalogsCustom).withIndex().toList()) { (i, name) ->
                 FilterChip(tab == i, { tab = i }, { Text(name) })
             }
         }
-        if (tab != 2) CatalogTypeChips(type, CatalogType.Both, includeBoth = false) { type = it }
+        if (tab == 0) CatalogTypeChips(type, CatalogType.Both, includeBoth = false) { type = it }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -477,45 +871,135 @@ private fun CatalogSettings(home: CatalogHome, close: () -> Unit) {
             when (tab) {
                 0 -> {
                     item("sync") {
-                        Card {
-                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Button(onClick = { home.sync(false) }, enabled = !home.running) { Text("Sync") }
-                                    OutlinedButton(onClick = { home.sync(true) }, enabled = !home.running) { Text("Full rebuild") }
-                                    if (home.running) TextButton(onClick = home.cancel) { Text("Cancel") }
+                        Card(colors = CardDefaults.cardColors(containerColor = Tone.surfaceHigh, contentColor = Tone.text)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Button(onClick = { home.sync(false) }, enabled = !home.running) { Text(s.catalogsSyncNow) }
+                                    OutlinedButton(onClick = { home.sync(true) }, enabled = !home.running) { Text(s.catalogsFullRebuild) }
+                                    if (home.running) TextButton(onClick = home.cancel) { Text(s.commonCancel) }
                                 }
                                 if (home.running) {
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                                    Text("${home.processed} titles processed")
+                                    Text(s.catalogsProcessedProgress(count = home.processed), style = MaterialTheme.typography.bodySmall)
                                 } else if (home.report.at != 0L) {
-                                    Text("Last sync ${DateFormat.getDateTimeInstance().format(Date(home.report.at))}")
-                                    Text("${home.report.processed} processed · ${home.report.updated} memberships updated")
-                                    if (home.report.errors > 0) Text("${home.report.errors} metadata lookups need retry. Select Sync to retry.")
-                                } else Text("Catalogs are waiting for their first sync.")
+                                    val date = DateFormat.getDateTimeInstance().format(Date(home.report.at))
+                                    Text(
+                                        s.catalogsLastSync(date = date, processed = home.report.processed, updated = home.report.updated),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Tone.muted,
+                                    )
+                                    if (home.report.errors > 0) {
+                                        Text(
+                                            s.catalogsRetrySyncErrors(count = home.report.errors),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Tone.caution,
+                                        )
+                                    }
+                                } else {
+                                    Text(s.catalogsNotSynced, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+                                }
                                 home.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                                OutlinedTextField(region, { region = it.uppercase().take(2) }, label = { Text("OTT region code") }, singleLine = true)
-                                OutlinedTextField(rating, { rating = it }, label = { Text("Minimum Top Rated score") }, singleLine = true)
+                                Text(s.catalogsRegionCode, style = MaterialTheme.typography.labelLarge)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    QUICK_REGIONS.forEach { code ->
+                                        FilterChip(region == code, { region = code }, { Text(code) })
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = region,
+                                        onValueChange = { region = it.uppercase().take(2) },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text(s.catalogsRegionCode) },
+                                        singleLine = true,
+                                    )
+                                    OutlinedTextField(
+                                        value = rating,
+                                        onValueChange = { rating = it },
+                                        modifier = Modifier.weight(1f),
+                                        label = { Text(s.catalogsMinRating) },
+                                        singleLine = true,
+                                    )
+                                }
                                 val threshold = rating.toDoubleOrNull()
                                 TextButton(
-                                    onClick = { scope.launch { home.repository.configure { it.copy(region = region, minimumRating = threshold ?: it.minimumRating) } } },
+                                    onClick = {
+                                        scope.launch {
+                                            home.repository.configure {
+                                                it.copy(region = region, minimumRating = threshold ?: it.minimumRating)
+                                            }
+                                        }
+                                    },
                                     enabled = region in Catalogs.regions && threshold != null && threshold in 0.0..10.0,
-                                ) { Text("Save region and rating") }
+                                ) { Text(s.catalogsSaveRegionRating) }
                             }
                         }
                     }
-                    for (group in listOf(CatalogGroup.Language, CatalogGroup.Smart, CatalogGroup.OTT)) {
+                    val autoGroups = listOf(
+                        CatalogGroup.Language to s.catalogsGroupLanguage,
+                        CatalogGroup.Smart to s.catalogsGroupSmart,
+                        CatalogGroup.OTT to s.catalogsGroupOtt,
+                    )
+                    for ((group, label) in autoGroups) {
                         item(group.name) {
-                            Card {
-                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(group.name, style = MaterialTheme.typography.titleMedium)
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(Catalogs.automatic.filter { it.group == group }, key = { it.id }) { def ->
+                            val defs = Catalogs.automatic.filter { it.group == group }
+                            Card(colors = CardDefaults.cardColors(containerColor = Tone.surfaceHigh, contentColor = Tone.text)) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                        Surface(
+                                            color = Tone.surface,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, Tone.outline),
+                                        ) {
+                                            Text(
+                                                s.messages.formatter.number(defs.size),
+                                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Tone.muted,
+                                            )
+                                        }
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        defs.forEach { def ->
                                             val enabled = def.id in prefs.enabled
-                                            FilterChip(enabled, {
-                                                scope.launch {
-                                                    home.repository.configure { it.copy(enabled = if (def.id in it.enabled) it.enabled - def.id else it.enabled + def.id) }
-                                                }
-                                            }, { Text("${def.name} · ${counts[def.id] ?: "…"}") })
+                                            FilterChip(
+                                                selected = enabled,
+                                                onClick = {
+                                                    scope.launch {
+                                                        home.repository.configure {
+                                                            it.copy(enabled = if (def.id in it.enabled) it.enabled - def.id else it.enabled + def.id)
+                                                        }
+                                                    }
+                                                },
+                                                label = {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Box(
+                                                            Modifier
+                                                                .size(7.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (enabled) Tone.accent else Tone.muted.copy(alpha = 0.45f)),
+                                                        )
+                                                        Text("${def.name} · ${counts[def.id] ?: "…"}")
+                                                    }
+                                                },
+                                            )
                                         }
                                     }
                                 }
@@ -523,63 +1007,164 @@ private fun CatalogSettings(home: CatalogHome, close: () -> Unit) {
                         }
                     }
                 }
-                1 -> items(ordered.withIndex().toList(), key = { it.value.id }) { (i, def) ->
-                    val key = CatalogPreferences.entry(def.id, type)
-                    Card {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                            Text("${i + 1}. ${catalogName(def, type)}", style = MaterialTheme.typography.titleMedium)
-                            Text("${def.group.name} · ${counts[def.id] ?: "…"} titles")
-                            FlowRow {
-                                Text(
-                                    "?",
-                                    Modifier.padding(12.dp).pointerInput(ordered, type, i) {
-                                        var distance = 0f
-                                        detectDragGesturesAfterLongPress(
-                                            onDragStart = { distance = 0f },
-                                            onDragEnd = {
-                                                val offset = (distance / 108.dp.toPx()).toInt()
-                                                if (offset != 0) scope.launch {
-                                                    home.repository.configure {
-                                                        it.move(ordered.map(CatalogDefinition::id), type, key, (i + offset).coerceIn(ordered.indices))
-                                                    }
+
+                1 -> {
+                    item("order-filter") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(s.catalogsOrderAndHideHint, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(orderFilter == null, { orderFilter = null }, { Text(s.catalogsAllTypes) })
+                                FilterChip(orderFilter == CatalogType.Movies, { orderFilter = CatalogType.Movies }, { Text(s.catalogsTypeMovies) })
+                                FilterChip(orderFilter == CatalogType.Series, { orderFilter = CatalogType.Series }, { Text(s.catalogsTypeSeries) })
+                            }
+                        }
+                    }
+                    val allKeys = orderedCombined.map(CatalogShelfEntry::key)
+                    itemsIndexed(orderedCombined, key = { _, entry -> entry.key }) { i, entry ->
+                        val def = entry.definition
+                        val entryType = entry.type
+                        val entryKey = entry.key
+                        val hidden = entryKey in prefs.hidden
+                        val count = counts[def.id]
+                        val groupBadge = when (def.group) {
+                            CatalogGroup.Default -> if (entryType == CatalogType.Series) "Default TV" else "Default Movies"
+                            CatalogGroup.Custom -> s.catalogsGroupCustom
+                            else -> "Auto"
+                        }
+                        val typeBadge = if (entryType == CatalogType.Series) "Series" else "Movie"
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (hidden) Tone.surface else Tone.surfaceHigh,
+                                contentColor = Tone.text,
+                            ),
+                            border = BorderStroke(1.dp, Tone.outline),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = Tone.surface,
+                                    shape = RoundedCornerShape(Corner.Small),
+                                    border = BorderStroke(1.dp, Tone.outline),
+                                ) {
+                                    Text(
+                                        "${i + 1}",
+                                        Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    )
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        catalogName(def, entryType),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Surface(color = Tone.accent.copy(alpha = 0.14f), shape = RoundedCornerShape(Corner.Small)) {
+                                            Text(
+                                                groupBadge,
+                                                Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Tone.accent,
+                                            )
+                                        }
+                                        Text(
+                                            "$typeBadge · ${count ?: "…"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Tone.muted,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = hidden,
+                                        onCheckedChange = {
+                                            scope.launch {
+                                                home.repository.configure {
+                                                    it.copy(hidden = if (entryKey in it.hidden) it.hidden - entryKey else it.hidden + entryKey)
+                                                }
+                                            }
+                                        },
+                                    )
+                                    Text(s.catalogsHide, style = MaterialTheme.typography.labelMedium)
+                                    Icon(
+                                        TmIcons.List,
+                                        contentDescription = null,
+                                        tint = Tone.muted,
+                                        modifier = Modifier
+                                            .padding(horizontal = 8.dp)
+                                            .size(18.dp)
+                                            .pointerInput(orderedCombined, orderFilter, i) {
+                                                var distance = 0f
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { distance = 0f },
+                                                    onDragEnd = {
+                                                        val offset = (distance / 88.dp.toPx()).toInt()
+                                                        if (offset != 0) {
+                                                            val to = (i + offset).coerceIn(orderedCombined.indices)
+                                                            scope.launch {
+                                                                home.repository.configure { it.moveEntry(allKeys, entryKey, to) }
+                                                            }
+                                                        }
+                                                    },
+                                                ) { change, drag ->
+                                                    change.consume()
+                                                    distance += drag.y
                                                 }
                                             },
-                                        ) { change, drag ->
-                                            change.consume()
-                                            distance += drag.y
-                                        }
-                                    },
-                                )
-                                TextButton(enabled = i > 0, onClick = {
-                                    scope.launch { home.repository.configure { it.move(ordered.map { def -> def.id }, type, key, i - 1) } }
-                                }) { Text("↑ Up") }
-                                TextButton(enabled = i < ordered.lastIndex, onClick = {
-                                    scope.launch { home.repository.configure { it.move(ordered.map { def -> def.id }, type, key, i + 1) } }
-                                }) { Text("↓ Down") }
-                                Checkbox(key in prefs.hidden, {
-                                    scope.launch { home.repository.configure { it.copy(hidden = if (key in it.hidden) it.hidden - key else it.hidden + key) } }
-                                })
-                                Text("Hide")
-                                if (def.group == CatalogGroup.Default || def.group == CatalogGroup.Custom) {
-                                    TextButton(onClick = {
-                                        scope.launch { home.repository.configure { it.copy(enabled = if (def.id in it.enabled) it.enabled - def.id else it.enabled + def.id) } }
-                                    }) { Text(if (def.id in prefs.enabled) "Disable" else "Enable") }
+                                    )
+                                    TextButton(
+                                        enabled = i > 0,
+                                        onClick = { scope.launch { home.repository.configure { it.moveEntry(allKeys, entryKey, i - 1) } } },
+                                    ) { Text("↑") }
+                                    TextButton(
+                                        enabled = i < orderedCombined.lastIndex,
+                                        onClick = { scope.launch { home.repository.configure { it.moveEntry(allKeys, entryKey, i + 1) } } },
+                                    ) { Text("↓") }
                                 }
                             }
                         }
                     }
                 }
+
                 else -> {
-                    item("create") { Button(onClick = { creating = true }) { Text("Create catalog") } }
+                    item("create") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(s.catalogsCustomHint, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
+                            Button(onClick = { creating = true }) { Text(s.catalogsCreateCatalog) }
+                        }
+                    }
+                    if (home.custom.isEmpty()) {
+                        item("custom-empty") {
+                            Text(s.catalogsCustomEmpty, style = MaterialTheme.typography.bodyMedium, color = Tone.muted)
+                        }
+                    }
                     items(home.custom, key = { it.id }) { catalog ->
-                        Card {
-                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Text(catalog.name, style = MaterialTheme.typography.titleLarge)
-                                Text("${catalog.visibility.label()} · ${catalog.type.name}")
+                        Card(colors = CardDefaults.cardColors(containerColor = Tone.surfaceHigh, contentColor = Tone.text)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(catalog.name, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                    Text(
+                                        "${catalog.visibility.label(s)} · ${catalog.type.name}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Tone.muted,
+                                    )
+                                }
                                 Row {
-                                    TextButton(onClick = { home.open(catalog.id, catalog.type) }) { Text("Browse") }
+                                    TextButton(onClick = { home.open(catalog.id, catalog.type) }) { Text(s.discoveryBrowse) }
                                     if (catalog.owner == home.repository.principal) {
-                                        TextButton(onClick = { editing = catalog.id }) { Text("Manage") }
+                                        TextButton(onClick = { editing = catalog.id }) { Text(s.catalogsManage) }
                                     }
                                 }
                             }
@@ -593,14 +1178,23 @@ private fun CatalogSettings(home: CatalogHome, close: () -> Unit) {
     editing?.let { id -> home.custom.firstOrNull { it.id == id }?.let { EditCatalog(home, it, { editing = null }) } }
 }
 
-private fun CatalogVisibility.label(): String = when (this) {
-    CatalogVisibility.Public -> "Public"
-    CatalogVisibility.SelectedProfiles -> "Selected profiles"
-    CatalogVisibility.OwnerOnly -> "Owner only"
+private fun CatalogGroup.label(s: com.tmplayer.i18n.Messages): String = when (this) {
+    CatalogGroup.Default -> s.catalogsGroupDefault
+    CatalogGroup.Language -> s.catalogsGroupLanguage
+    CatalogGroup.Smart -> s.catalogsGroupSmart
+    CatalogGroup.OTT -> s.catalogsGroupOtt
+    CatalogGroup.Custom -> s.catalogsGroupCustom
+}
+
+private fun CatalogVisibility.label(s: com.tmplayer.i18n.Messages): String = when (this) {
+    CatalogVisibility.Public -> s.catalogsVisibilityPublic
+    CatalogVisibility.SelectedProfiles -> s.catalogsVisibilitySelected
+    CatalogVisibility.OwnerOnly -> s.catalogsVisibilityOwner
 }
 
 @Composable
 private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () -> Unit, onSaved: (String) -> Unit = {}) {
+    val s = LocalStrings.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(catalog?.name.orEmpty()) }
     var description by remember { mutableStateOf(catalog?.description.orEmpty()) }
@@ -619,22 +1213,27 @@ private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () 
         remote = emptyList()
         searchStatus = ""
         if (query.trim().length < 2 || !searchOnline) return@LaunchedEffect
-        searchStatus = "Searching TMDB…"
+        searchStatus = s.commonLoading
         delay(350)
         try {
             remote = withContext(Dispatchers.IO) {
                 OnlineMetadata.current?.catalogSearch(query).orEmpty().map { result ->
                     val candidate = result.candidate
-                    CatalogTitle("", if (result.kind == MetaKind.Film) CatalogType.Movies else CatalogType.Series,
-                        candidate.names.firstOrNull() ?: candidate.id, MetaRef.matchKey(MetaProvider.Tmdb, result.kind, candidate.id),
-                        candidate.year, candidate.posterUrl)
+                    CatalogTitle(
+                        "",
+                        if (result.kind == MetaKind.Film) CatalogType.Movies else CatalogType.Series,
+                        candidate.names.firstOrNull() ?: candidate.id,
+                        MetaRef.matchKey(MetaProvider.Tmdb, result.kind, candidate.id),
+                        candidate.year,
+                        candidate.posterUrl,
+                    )
                 }
             }
-            searchStatus = if (remote.isEmpty()) "No TMDB results. Check online metadata settings." else ""
+            searchStatus = if (remote.isEmpty()) s.discoveryEmpty else ""
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            searchStatus = "TMDB search is unavailable. Edit your query to retry."
+            searchStatus = s.discoveryError
         }
     }
     val local = remember(home.titles, query) {
@@ -643,28 +1242,27 @@ private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () 
     val members = remember(home.browse, catalog) {
         if (catalog == null) emptyList() else home.browse.query(catalog.id, CatalogType.Both)
     }
-    CatalogWindow(if (catalog == null) "Create catalog" else "Manage catalog", onClose) {
+    CatalogWindow(if (catalog == null) s.catalogsCreateCatalog else s.catalogsManageCatalog, onClose) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item("form") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
-                    OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text("Description") })
-                    OutlinedTextField(artwork, { artwork = it }, Modifier.fillMaxWidth(), label = { Text("Artwork URL") }, singleLine = true)
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text(s.catalogsFieldName) }, singleLine = true)
+                    OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth(), label = { Text(s.catalogsDescription) })
+                    OutlinedTextField(artwork, { artwork = it }, Modifier.fillMaxWidth(), label = { Text(s.catalogsFieldArtwork) }, singleLine = true)
                     if (artwork.startsWith("https://image.tmdb.org/t/p/")) MetaPicture(artwork, Modifier.size(70.dp, 105.dp))
                     CatalogTypeChips(type, CatalogType.Both) { type = it }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(CatalogVisibility.entries) { v -> FilterChip(visibility == v, { visibility = v }, { Text(v.label()) }) }
+                        items(CatalogVisibility.entries) { v -> FilterChip(visibility == v, { visibility = v }, { Text(v.label(s)) }) }
                     }
                     if (visibility == CatalogVisibility.SelectedProfiles) {
                         val profiles = home.profiles.filter { it.catalogPrincipal().let { key -> key.isNotBlank() && key != home.repository.principal } }
-                        if (profiles.isEmpty()) Text("No other signed-in profiles on this device.")
                         profiles.forEach { profile ->
                             val key = profile.catalogPrincipal()
                             FilterChip(key in allowed, { allowed = if (key in allowed) allowed - key else allowed + key }, { Text(profile.shownName) })
                         }
                     }
-                    FilterChip(searchable, { searchable = !searchable }, { Text("Include member titles in general search") })
-                    Text("Exclusive titles are hidden from the selected shelves.")
+                    FilterChip(searchable, { searchable = !searchable }, { Text(s.catalogsIncludeInSearch) })
+                    Text(s.catalogsExclusiveHint, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(Catalogs.all, key = { it.id }) { def ->
                             FilterChip(def.id in exclusive, {
@@ -672,45 +1270,53 @@ private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () 
                             }, { Text(def.name) })
                         }
                     }
-                    Row {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = name.isNotBlank(), onClick = {
                             scope.launch {
                                 val id = catalog?.id ?: home.repository.create(name, description, type, artwork) ?: return@launch
                                 home.repository.edit(id) {
-                                    it.copy(name = name.trim(), description = description.trim(), artwork = artwork.trim(),
-                                        type = type, visibility = visibility, allowedProfiles = allowed, exclusiveFrom = exclusive, searchable = searchable)
+                                    it.copy(
+                                        name = name.trim(),
+                                        description = description.trim(),
+                                        artwork = artwork.trim(),
+                                        type = type,
+                                        visibility = visibility,
+                                        allowedProfiles = allowed,
+                                        exclusiveFrom = exclusive,
+                                        searchable = searchable,
+                                    )
                                 }
                                 if (catalog == null) onSaved(id) else onClose()
                             }
-                        }) { Text(if (catalog == null) "Create" else "Save changes") }
-                        if (catalog != null) TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                        }) { Text(if (catalog == null) s.catalogsCreate else s.catalogsSaveChanges) }
+                        if (catalog != null) TextButton(onClick = { confirmDelete = true }) { Text(s.commonDelete) }
                     }
                 }
             }
             if (catalog != null) {
-                item("members") { Text("Members", style = MaterialTheme.typography.titleMedium) }
+                item("members") { Text(s.catalogsMembers, style = MaterialTheme.typography.titleMedium) }
                 items(members, key = { "member/${it.workKey}" }) { title ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(title.title, Modifier.weight(1f))
                         title.poster?.takeIf { it.startsWith("https://image.tmdb.org/t/p/") }?.let { poster ->
                             TextButton(onClick = { artwork = poster }) { Text("Use poster") }
                         }
-                        TextButton(onClick = { scope.launch { home.repository.removeTitle(catalog.id, title) } }) { Text("Remove") }
+                        TextButton(onClick = { scope.launch { home.repository.removeTitle(catalog.id, title) } }) { Text(s.catalogsRemove) }
                     }
                 }
                 item("picker") {
-                    Column {
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Find titles in your library") }, singleLine = true)
-                        FilterChip(searchOnline, { searchOnline = !searchOnline }, { Text("Search TMDB") })
-                        if (searchStatus.isNotEmpty()) Text(searchStatus)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text(s.catalogsFindTitles) }, singleLine = true)
+                        FilterChip(searchOnline, { searchOnline = !searchOnline }, { Text(s.catalogsSearchTmdb) })
+                        if (searchStatus.isNotEmpty()) Text(searchStatus, style = MaterialTheme.typography.bodySmall, color = Tone.muted)
                     }
                 }
                 val matches = (local + remote).distinctBy { it.workKey }.take(80)
                 items(matches, key = { "add/${it.workKey}" }) { title ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val provider = when (MediaIdentity.parse(title.sourceKey)) {
-                            is MediaIdentity.Telegram -> "Telegram"
-                            is MediaIdentity.TorBox -> "TorBox"
+                            is MediaIdentity.Telegram -> s.homeProviderTelegram
+                            is MediaIdentity.TorBox -> s.homeProviderTorbox
                             null -> "TMDB"
                         }
                         Text(listOfNotNull(title.title, title.year?.toString(), title.type.name, provider).joinToString(" · "), Modifier.weight(1f))
@@ -718,7 +1324,7 @@ private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () 
                             onClick = { scope.launch { home.repository.addTitle(catalog.id, title) } },
                             enabled = !catalog.contains(home.repository.principal, title) &&
                                 (catalog.type == CatalogType.Both || title.type == catalog.type),
-                        ) { Text("Add") }
+                        ) { Text(s.catalogsAdd) }
                     }
                 }
             }
@@ -726,15 +1332,18 @@ private fun EditCatalog(home: CatalogHome, catalog: CatalogCustom?, onClose: () 
     }
     if (confirmDelete && catalog != null) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false }, title = { Text("Delete ${catalog.name}?") },
-            text = { Text("This removes the catalog and its membership settings. Your media stays in the library.") },
-            dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } },
-            confirmButton = { TextButton({
-                scope.launch {
-                    home.repository.edit(catalog.id) { null }
-                    onClose()
-                }
-            }) { Text("Delete") } },
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(s.catalogsDeleteTitle(name = catalog.name)) },
+            text = { Text(s.catalogsDeleteConfirm) },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text(s.commonCancel) } },
+            confirmButton = {
+                TextButton({
+                    scope.launch {
+                        home.repository.delete(catalog.id)
+                        onClose()
+                    }
+                }) { Text(s.commonDelete) }
+            },
         )
     }
 }

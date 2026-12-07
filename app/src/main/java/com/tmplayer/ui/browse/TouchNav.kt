@@ -172,6 +172,8 @@ internal class TouchNav(
     val onTorBox: (() -> Unit)? = null,
     val onSync: (() -> Unit)? = null,
     val onAppearance: (() -> Unit)? = null,
+    val onCategories: (() -> Unit)? = null,
+    val onCatalogSettings: (() -> Unit)? = null,
 )
 
 /**
@@ -433,6 +435,8 @@ internal fun TouchNavHost(
                     onTorBox = nav.onTorBox?.let { go -> { profileOpen = false; go() } },
                     onSync = nav.onSync?.let { go -> { profileOpen = false; go() } },
                     onAppearance = nav.onAppearance?.let { go -> { profileOpen = false; go() } },
+                    onCategories = nav.onCategories?.let { go -> { profileOpen = false; go() } },
+                    onCatalogSettings = nav.onCatalogSettings?.let { go -> { profileOpen = false; go() } },
                     onSettings = { profileOpen = false; nav.onSettings() },
                     onUpdate = { profileOpen = false; nav.onUpdate() },
                 )
@@ -924,6 +928,8 @@ private fun ProfilePopover(
     onTorBox: (() -> Unit)?,
     onSync: (() -> Unit)?,
     onAppearance: (() -> Unit)?,
+    onCategories: (() -> Unit)?,
+    onCatalogSettings: (() -> Unit)?,
     onSettings: () -> Unit,
     onUpdate: () -> Unit,
 ) {
@@ -1033,6 +1039,12 @@ private fun ProfilePopover(
                     add { m -> PopoverRow(TmIcons.Download, s.navDownloads, downloadCount.takeIf { it > 0 }?.toString(), modifier = m, onClick = onDownloads) }
                     add { m -> PopoverRow(TmIcons.History, s.browseTabHistory, null, modifier = m, onClick = onHistory) }
                     add { m -> PopoverRow(TmIcons.Clock, s.browseTabWatchLater, null, modifier = m, onClick = onWatchLater) }
+                    if (onCategories != null) {
+                        add { m -> PopoverRow(TmIcons.Grid, s.navCategories, null, modifier = m, onClick = onCategories) }
+                    }
+                    if (onCatalogSettings != null) {
+                        add { m -> PopoverRow(TmIcons.List, s.navCatalogs, null, modifier = m, onClick = onCatalogSettings) }
+                    }
                     if (onTorBox != null) {
                         add { m -> PopoverRow(TmIcons.FolderOpen, s.homeProviderTorbox, if (torBoxConnected) s.navOpen else null, modifier = m, onClick = onTorBox) }
                     }

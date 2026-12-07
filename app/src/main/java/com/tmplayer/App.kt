@@ -216,10 +216,21 @@ class App : Application() {
         OnlineMetadata.current = OnlineMetadata(
             buildKey = BuildConfig.TMDB_API_KEY,
             store = MetadataStore(java.io.File(filesDir, "online/metadata.properties")),
-            cache = MetadataCache(java.io.File(cacheDir, "online-metadata")),
+            cache = MetadataCache(
+                java.io.File(cacheDir, "online-metadata"),
+                answersDir = java.io.File(filesDir, "online/metadata-answers"),
+                durableDir = java.io.File(filesDir, "online/metadata-durable"),
+            ),
             appVersion = BuildConfig.VERSION_NAME,
             omdbKey = BuildConfig.OMDB_API_KEY,
         ).also { metadata -> backgroundScope.launch { runCatching { metadata.warmUp() }; runCatching { metadata.cache.prune() } } }
+        val workKeysRef = java.util.concurrent.atomic.AtomicReference<Map<String, String>>(emptyMap())
+        com.tmplayer.data.VideoCopies.workKeyOf = { key -> workKeysRef.get()[key] }
+        backgroundScope.launch {
+            SettingsStore(this@App).catalogs().index.collect { index ->
+                workKeysRef.set(index.titles.mapValues { it.value.workKey })
+            }
+        }
         Thumbnails.connectivity = NetworkMonitor
         // Resume on other devices (ResumeSync): the shared watched file, the line's metered state for
         // Save mobile data, and whether this is a TV, where that switch holds nothing back.

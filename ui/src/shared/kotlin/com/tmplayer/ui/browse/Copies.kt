@@ -69,10 +69,17 @@ fun copyHeading(copy: MediaItem): String {
     val name = copy.fileName.ifBlank { copy.title }
     val facts = MediaFacts.read(name, copy.width, copy.height)
     val quality = VideoCopies.heightOf(copy)?.let { copy.copyQuality() }
-    // A video cut into byte pieces says so: "4K  ·  7 parts  ·  HEVC", one choice, never seven.
     val pieces = com.tmplayer.data.SplitPieces.countLabel(copy)
-    return listOfNotNull(quality ?: MediaMapper.formatSize(copy.sizeBytes).ifEmpty { null }, pieces, facts.videoCodec, facts.dynamicRange, facts.source)
-        .joinToString("  ·  ")
+    val version = com.tmplayer.data.LogicalMediaGrouper.describeVersion(copy)
+    val containerTag = version.container.takeIf { it == "ZIP" || copy.identity is com.tmplayer.data.MediaIdentity.TorBox }
+    return listOfNotNull(
+        quality ?: MediaMapper.formatSize(copy.sizeBytes).ifEmpty { null },
+        pieces,
+        facts.videoCodec ?: version.codec,
+        facts.dynamicRange ?: version.dynamicRange,
+        facts.source,
+        containerTag,
+    ).joinToString("  ·  ")
 }
 
 /**
@@ -105,6 +112,7 @@ fun copyDetail(
     copy.durationSec.takeIf { it > 0 }?.let { s.formatter.duration(it.toLong()) },
     copy.date.takeIf { it > 0 }?.let { s.detailCopyPosted(s.formatter.date(it * 1000L)) },
     chatTitle?.takeIf { it.isNotBlank() }?.let { s.detailCopyFrom(it) },
+    if (copy.identity is com.tmplayer.data.MediaIdentity.TorBox) "TorBox" else null,
     when (copy.locality) {
         MediaItem.Locality.Downloaded -> s.gridBadgeDownloaded
         MediaItem.Locality.Cached -> s.detailCopyOnDevice

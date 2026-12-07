@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -88,7 +89,10 @@ import com.tmplayer.online.DiscoveryFeed
 import com.tmplayer.online.DiscoveryGenre
 import com.tmplayer.online.DiscoveryPage
 import com.tmplayer.online.DiscoveryTitle
+import com.tmplayer.online.MetaExtras
+import com.tmplayer.online.MetaInfo
 import com.tmplayer.online.MetaKind
+import com.tmplayer.online.MetaProvider
 import com.tmplayer.online.OnlineMetadata
 import com.tmplayer.ui.components.SkeletonBox
 import com.tmplayer.ui.components.TileBadge
@@ -98,6 +102,8 @@ import com.tmplayer.ui.components.TmSecondaryButton
 import com.tmplayer.ui.components.rememberShimmer
 import com.tmplayer.ui.i18n.LocalStrings
 import com.tmplayer.ui.icons.TmIcons
+import com.tmplayer.ui.online.MetaScoresRow
+import com.tmplayer.ui.online.rememberMetaExtras
 import com.tmplayer.ui.theme.Corner
 import com.tmplayer.ui.theme.Floating
 import com.tmplayer.ui.theme.FloatingTone
@@ -115,15 +121,21 @@ private val wantedGenres = listOf(28, 12, 16, 35, 80, 18, 14, 27, 9648, 10749, 8
 
 private const val DISCOVERY_HERO_ADVANCE_MS = 6_000L
 
-internal fun LazyListScope.homeDiscovery(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+internal fun LazyListScope.homeDiscovery(
+    online: OnlineMetadata,
+    language: String,
+    start: Dp,
+    end: Dp,
+    catalogHome: CatalogHome? = null,
+) {
     item(key = "tmdb-top-ten") {
-        DiscoveryTopTenShelf(online, language, start, end)
+        DiscoveryTopTenShelf(online, language, start, end, catalogHome)
     }
     item(key = "tmdb-genres") {
-        DiscoveryGenresShelf(online, language, start, end)
+        DiscoveryGenresShelf(online, language, start, end, catalogHome)
     }
     item(key = "tmdb-recommended") {
-        DiscoveryRecommendedShelf(online, language, start, end)
+        DiscoveryRecommendedShelf(online, language, start, end, catalogHome)
     }
     for (feed in listOf(
         DiscoveryFeed.TrendingMovies,
@@ -133,7 +145,7 @@ internal fun LazyListScope.homeDiscovery(online: OnlineMetadata, language: Strin
         DiscoveryFeed.Upcoming,
     )) {
         item(key = "tmdb-${feed.name}") {
-            DiscoveryShelf(online, feed, language, start, end)
+            DiscoveryShelf(online, feed, language, start, end, catalogHome)
         }
     }
 }
@@ -157,6 +169,7 @@ internal fun DiscoveryHeroCarousel(
     onFocused: (Boolean) -> Unit = {},
     playFocus: FocusRequester? = null,
     header: (@Composable () -> Unit)? = null,
+    catalogHome: CatalogHome? = null,
 ) {
     val s = LocalStrings.current
     val still = rememberReducedMotion() || Motion.reduced
@@ -209,18 +222,38 @@ internal fun DiscoveryHeroCarousel(
                 pager.animateScrollToPage((pager.currentPage + 1) % heroes.size)
             }
             val currentHero = heroes.getOrNull(pager.currentPage) ?: heroes.first()
+            val heroMatch = remember(currentHero, catalogHome?.titles) {
+                catalogHome?.matchLibrary(
+                    tmdbId = currentHero.candidate.id,
+                    kind = currentHero.kind,
+                    title = currentHero.candidate.names.firstOrNull().orEmpty(),
+                    year = currentHero.candidate.year,
+                )
+            }
+            val heroScope = rememberCoroutineScope()
+            var heroOpening by remember(currentHero) { mutableStateOf(false) }
+            val uriHandler = LocalUriHandler.current
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
                 key = { "${heroes[it].kind}:${heroes[it].candidate.id}" },
             ) { page ->
                 val title = heroes[page]
+                val match = remember(title, catalogHome?.titles) {
+                    catalogHome?.matchLibrary(
+                        tmdbId = title.candidate.id,
+                        kind = title.kind,
+                        title = title.candidate.names.firstOrNull().orEmpty(),
+                        year = title.candidate.year,
+                    )
+                }
                 DiscoveryHeroArt(
                     title = title,
+                    inLibrary = match != null,
                     under = under,
                     start = start,
                     end = end,
-                    bottomReserve = 104.dp,
+                    bottomReserve = 108.dp,
                 )
             }
             Column(
@@ -235,11 +268,33 @@ internal fun DiscoveryHeroCarousel(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    DiscoveryHeroCta(
-                        label = s.discoveryOpenTmdb,
-                        primary = true,
-                        onClick = { selected = currentHero },
-                    )
+                    if (heroMatch != null && catalogHome != null) {
+                        DiscoveryHeroCta(
+                            label = if (heroOpening) s.commonLoading else s.commonPlay,
+                            primary = true,
+                            icon = TmIcons.Play,
+                            onClick = {
+                                if (!heroOpening) heroScope.launch {
+                                    heroOpening = true
+                                    try {
+                                        if (!catalogHome.playDiscoveryTitle(heroMatch)) selected = currentHero
+                                    } finally {
+                                        heroOpening = false
+                                    }
+                                }
+                            },
+                        )
+                    } else {
+                        DiscoveryHeroCta(
+                            label = s.discoveryOpenTmdb,
+                            primary = true,
+                            icon = TmIcons.OpenExternal,
+                            onClick = {
+                                val kindPath = if (currentHero.kind == MetaKind.Film) "movie" else "tv"
+                                runCatching { uriHandler.openUri("https://www.themoviedb.org/$kindPath/${currentHero.candidate.id}") }
+                            },
+                        )
+                    }
                     DiscoveryHeroInfoCircle(
                         contentDescription = s.detailOpenDetails,
                         onClick = { selected = currentHero },
@@ -259,13 +314,32 @@ internal fun DiscoveryHeroCarousel(
                 currentPage = (currentPage + 1) % heroes.size
             }
             val currentHero = heroes.getOrNull(currentPage) ?: heroes.first()
+            val tvMatch = remember(currentHero, catalogHome?.titles) {
+                catalogHome?.matchLibrary(
+                    tmdbId = currentHero.candidate.id,
+                    kind = currentHero.kind,
+                    title = currentHero.candidate.names.firstOrNull().orEmpty(),
+                    year = currentHero.candidate.year,
+                )
+            }
+            val tvScope = rememberCoroutineScope()
+            var tvOpening by remember(currentHero) { mutableStateOf(false) }
             Crossfade(targetState = currentHero, label = "discoveryHero") { title ->
+                val match = remember(title, catalogHome?.titles) {
+                    catalogHome?.matchLibrary(
+                        tmdbId = title.candidate.id,
+                        kind = title.kind,
+                        title = title.candidate.names.firstOrNull().orEmpty(),
+                        year = title.candidate.year,
+                    )
+                }
                 DiscoveryHeroArt(
                     title = title,
+                    inLibrary = match != null,
                     under = under,
                     start = start,
                     end = end,
-                    bottomReserve = 96.dp,
+                    bottomReserve = 100.dp,
                 )
             }
             header?.let {
@@ -292,17 +366,48 @@ internal fun DiscoveryHeroCarousel(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DiscoveryHeroCta(
-                    label = s.detailOpenDetails,
-                    primary = true,
-                    modifier = if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier,
-                    onClick = { selected = currentHero },
-                )
-                DiscoveryHeroCta(
-                    label = s.discoveryOpenTmdb,
-                    primary = false,
-                    onClick = { selected = currentHero },
-                )
+                if (tvMatch != null && catalogHome != null) {
+                    DiscoveryHeroCta(
+                        label = if (tvOpening) s.commonLoading else s.commonPlay,
+                        primary = true,
+                        icon = TmIcons.Play,
+                        modifier = if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier,
+                        onClick = {
+                            if (!tvOpening) tvScope.launch {
+                                tvOpening = true
+                                try {
+                                    if (!catalogHome.playDiscoveryTitle(tvMatch)) selected = currentHero
+                                } finally {
+                                    tvOpening = false
+                                }
+                            }
+                        },
+                    )
+                    DiscoveryHeroCta(
+                        label = s.detailOpenDetails,
+                        primary = false,
+                        icon = TmIcons.Info,
+                        onClick = { selected = currentHero },
+                    )
+                } else {
+                    val uriHandler = LocalUriHandler.current
+                    DiscoveryHeroCta(
+                        label = s.detailOpenDetails,
+                        primary = true,
+                        icon = TmIcons.Info,
+                        modifier = if (playFocus != null) Modifier.focusRequester(playFocus) else Modifier,
+                        onClick = { selected = currentHero },
+                    )
+                    DiscoveryHeroCta(
+                        label = s.discoveryOpenTmdb,
+                        primary = false,
+                        icon = TmIcons.OpenExternal,
+                        onClick = {
+                            val kindPath = if (currentHero.kind == MetaKind.Film) "movie" else "tv"
+                            runCatching { uriHandler.openUri("https://www.themoviedb.org/$kindPath/${currentHero.candidate.id}") }
+                        },
+                    )
+                }
             }
             CarouselDots(
                 count = heroes.size,
@@ -314,12 +419,30 @@ internal fun DiscoveryHeroCarousel(
         }
     }
 
-    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+    selected?.let { DiscoveryDetails(it, catalogHome = catalogHome, onClose = { selected = null }) }
+}
+
+@Composable
+private fun rememberDiscoveryExtras(title: DiscoveryTitle): Pair<MetaInfo, MetaExtras?> {
+    val info = remember(title) {
+        MetaInfo(
+            provider = MetaProvider.Tmdb,
+            id = title.candidate.id,
+            kind = title.kind,
+            title = title.candidate.names.firstOrNull().orEmpty(),
+            year = title.candidate.year,
+            overview = title.candidate.overview,
+            posterUrl = title.candidate.posterUrl,
+            backdropUrl = title.candidate.backdropUrl,
+        )
+    }
+    return info to rememberMetaExtras(info)
 }
 
 @Composable
 private fun BoxScope.DiscoveryHeroArt(
     title: DiscoveryTitle,
+    inLibrary: Boolean = false,
     under: Dp,
     start: Dp,
     end: Dp,
@@ -357,6 +480,8 @@ private fun BoxScope.DiscoveryHeroArt(
                 .padding(start = start, end = end, bottom = bottomReserve),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val (_, extras) = rememberDiscoveryExtras(title)
+            val facts = remember(title, extras, s) { discoveryFactsLine(title, extras, s) }
             Box(
                 Modifier
                     .clip(CircleShape)
@@ -365,7 +490,7 @@ private fun BoxScope.DiscoveryHeroArt(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    s.discoveryHeroEyebrow,
+                    if (inLibrary) s.discoveryInLibrary else s.discoveryHeroEyebrow,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Tone.accent,
                 )
@@ -378,12 +503,13 @@ private fun BoxScope.DiscoveryHeroArt(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                title.facts(s),
+                facts,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Tone.text.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            extras?.let { MetaScoresRow(it, maxLines = 1, limit = 3, centered = false, logoHeight = 16.dp) }
             if (title.candidate.overview.isNotBlank()) {
                 Text(
                     title.candidate.overview,
@@ -403,6 +529,7 @@ private fun DiscoveryHeroCta(
     primary: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector = if (primary) TmIcons.Info else TmIcons.OpenExternal,
 ) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
@@ -435,7 +562,7 @@ private fun DiscoveryHeroCta(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(if (primary) TmIcons.Info else TmIcons.OpenExternal, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
         Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = ink, maxLines = 1)
     }
 }
@@ -460,7 +587,13 @@ private fun DiscoveryHeroInfoCircle(
 }
 
 @Composable
-private fun DiscoveryTopTenShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+private fun DiscoveryTopTenShelf(
+    online: OnlineMetadata,
+    language: String,
+    start: Dp,
+    end: Dp,
+    catalogHome: CatalogHome? = null,
+) {
     val s = LocalStrings.current
     var filter by remember { mutableStateOf(TopTenFilter.All) }
     val feed = remember(filter) { HomeCollections.topTenFeed(filter) }
@@ -510,8 +643,8 @@ private fun DiscoveryTopTenShelf(online: OnlineMetadata, language: String, start
             DiscoveryPosters(titles.take(10), start, end, ranked = true) { selected = it }
         }
     }
-    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
-    if (browsing) DiscoveryBrowser(online, feed, language, s.discoveryTopTen, ranked = true) { browsing = false }
+    selected?.let { DiscoveryDetails(it, catalogHome = catalogHome, onClose = { selected = null }) }
+    if (browsing) DiscoveryBrowser(online, feed, language, s.discoveryTopTen, ranked = true, catalogHome = catalogHome) { browsing = false }
 }
 
 @Composable
@@ -553,7 +686,13 @@ private fun TopTenFilterPill(
 }
 
 @Composable
-private fun DiscoveryGenresShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+private fun DiscoveryGenresShelf(
+    online: OnlineMetadata,
+    language: String,
+    start: Dp,
+    end: Dp,
+    catalogHome: CatalogHome? = null,
+) {
     val s = LocalStrings.current
     val genres by produceState<List<DiscoveryGenre>>(emptyList(), online, language) { value = online.movieGenres() }
     var selected by remember { mutableStateOf<DiscoveryGenre?>(null) }
@@ -580,7 +719,7 @@ private fun DiscoveryGenresShelf(online: OnlineMetadata, language: String, start
         }
     }
     selected?.let { genre ->
-        DiscoveryBrowser(online, DiscoveryFeed.Genre, language, genre.name, genre.id) { selected = null }
+        DiscoveryBrowser(online, DiscoveryFeed.Genre, language, genre.name, genre.id, catalogHome = catalogHome) { selected = null }
     }
 }
 
@@ -653,7 +792,13 @@ private fun genreIconFor(genreId: Int) = when (genreId) {
 }
 
 @Composable
-private fun DiscoveryRecommendedShelf(online: OnlineMetadata, language: String, start: Dp, end: Dp) {
+private fun DiscoveryRecommendedShelf(
+    online: OnlineMetadata,
+    language: String,
+    start: Dp,
+    end: Dp,
+    catalogHome: CatalogHome? = null,
+) {
     val s = LocalStrings.current
     var attempt by remember { mutableIntStateOf(0) }
     val loaded by produceState<PageLoad?>(null, online, language, attempt) {
@@ -691,11 +836,18 @@ private fun DiscoveryRecommendedShelf(online: OnlineMetadata, language: String, 
             DiscoveryPosters(titles, start, end, ranked = false) { selected = it }
         }
     }
-    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+    selected?.let { DiscoveryDetails(it, catalogHome = catalogHome, onClose = { selected = null }) }
 }
 
 @Composable
-private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language: String, start: Dp, end: Dp) {
+private fun DiscoveryShelf(
+    online: OnlineMetadata,
+    feed: DiscoveryFeed,
+    language: String,
+    start: Dp,
+    end: Dp,
+    catalogHome: CatalogHome? = null,
+) {
     val s = LocalStrings.current
     var attempt by remember { mutableIntStateOf(0) }
     val loaded by produceState<PageLoad?>(null, online, feed, language, attempt) {
@@ -725,8 +877,8 @@ private fun DiscoveryShelf(online: OnlineMetadata, feed: DiscoveryFeed, language
     } else {
         DiscoveryPosters(titles.take(12), start, end, ranked = false) { selected = it }
     }
-    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
-    if (browsing) DiscoveryBrowser(online, feed, language, title) { browsing = false }
+    selected?.let { DiscoveryDetails(it, catalogHome = catalogHome, onClose = { selected = null }) }
+    if (browsing) DiscoveryBrowser(online, feed, language, title, catalogHome = catalogHome) { browsing = false }
 }
 
 @Composable
@@ -737,6 +889,7 @@ private fun DiscoveryBrowser(
     label: String,
     genre: Int? = null,
     ranked: Boolean = false,
+    catalogHome: CatalogHome? = null,
     onClose: () -> Unit,
 ) {
     val s = LocalStrings.current
@@ -801,7 +954,7 @@ private fun DiscoveryBrowser(
             }
         }
     }
-    selected?.let { DiscoveryDetails(it, onClose = { selected = null }) }
+    selected?.let { DiscoveryDetails(it, catalogHome = catalogHome, onClose = { selected = null }) }
 }
 
 @Composable
@@ -942,42 +1095,89 @@ private fun DiscoveryArt(
 }
 
 @Composable
-private fun DiscoveryDetails(title: DiscoveryTitle, onClose: () -> Unit) {
+private fun DiscoveryDetails(
+    title: DiscoveryTitle,
+    catalogHome: CatalogHome? = null,
+    onClose: () -> Unit,
+) {
     val s = LocalStrings.current
     val uri = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
     val kind = if (title.kind == MetaKind.Film) "movie" else "tv"
     val name = title.candidate.names.firstOrNull().orEmpty()
+    val (_, extras) = rememberDiscoveryExtras(title)
+    val libraryMatch = remember(title, catalogHome?.titles) {
+        catalogHome?.matchLibrary(title.candidate.id, title.kind, name, title.candidate.year)
+    }
+    var resolving by remember(title) { mutableStateOf(false) }
+    var unavailable by remember(title) { mutableStateOf(false) }
+
     TmAlertDialog(
         onDismissRequest = onClose,
         title = { Text(name, color = Tone.text) },
         text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Corner.Small))) {
                     DiscoveryArt(title.candidate.backdropUrl ?: title.candidate.posterUrl, 16f / 9f, name)
                 }
-                Text(title.facts(s), color = Tone.accent, style = MaterialTheme.typography.labelLarge)
+                Text(discoveryFactsLine(title, extras, s), color = Tone.accent, style = MaterialTheme.typography.labelLarge)
+                extras?.let { MetaScoresRow(it, maxLines = 2, limit = 3, centered = false, logoHeight = 16.dp) }
                 if (title.candidate.overview.isNotBlank()) {
                     Text(title.candidate.overview, color = Tone.text, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (catalogHome != null && (libraryMatch == null || unavailable)) {
+                    Text(
+                        s.discoveryNotInLibrary,
+                        color = Tone.muted,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
             }
         },
         dismissButton = { TmSecondaryButton(onClick = onClose) { Text(s.commonClose) } },
         confirmButton = {
-            TmButton(onClick = {
-                runCatching { uri.openUri("https://www.themoviedb.org/$kind/${title.candidate.id}") }
-            }) { Text(s.discoveryOpenTmdb) }
+            if (libraryMatch != null && catalogHome != null && !unavailable) {
+                TmButton(
+                    enabled = !resolving,
+                    onClick = {
+                        scope.launch {
+                            resolving = true
+                            try {
+                                val started = catalogHome.playDiscoveryTitle(libraryMatch)
+                                if (started) onClose() else unavailable = true
+                            } finally {
+                                resolving = false
+                            }
+                        }
+                    },
+                ) { Text(if (resolving) s.commonLoading else s.discoveryInLibrary) }
+            } else {
+                TmButton(onClick = {
+                    runCatching { uri.openUri("https://www.themoviedb.org/$kind/${title.candidate.id}") }
+                }) { Text(s.discoveryOpenTmdb) }
+            }
         },
     )
 }
 
-private fun DiscoveryTitle.facts(strings: Strings): String {
+private fun discoveryFactsLine(title: DiscoveryTitle, extras: MetaExtras?, strings: Strings): String {
     val formatter = strings.messages.formatter
+    val genres = extras?.genres?.take(2)?.joinToString(", ")?.ifBlank { null }
+    val length = if (title.kind == MetaKind.Film) {
+        extras?.runtimeMin?.takeIf { it > 0 }?.let { formatter.duration(it * 60L) }
+    } else {
+        extras?.seasons?.takeIf { it > 0 }?.let { strings.metadataSeasons(it) }
+    }
     return listOfNotNull(
-        if (kind == MetaKind.Film) strings.discoveryMovie else strings.discoveryTv,
-        candidate.year?.let(formatter::number),
-        rating?.takeIf { it > 0.0 }?.let { "${formatter.decimal(it, 1)}/10" },
+        if (title.kind == MetaKind.Film) strings.discoveryMovie else strings.discoveryTv,
+        title.candidate.year?.let(formatter::number),
+        genres,
+        length,
+        title.rating?.takeIf { it > 0.0 }?.let { "★ ${formatter.decimal(it, 1)}" },
     ).joinToString(" · ")
 }
+
+private fun DiscoveryTitle.facts(strings: Strings): String = discoveryFactsLine(this, null, strings)
 
 private fun DiscoveryFeed.label(s: Strings): String = when (this) {
     DiscoveryFeed.Weekly -> s.discoveryTopTen

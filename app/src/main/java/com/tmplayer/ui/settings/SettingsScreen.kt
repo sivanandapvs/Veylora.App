@@ -156,6 +156,9 @@ import com.tmplayer.data.release
 import com.tmplayer.data.updateScheduler
 import com.tmplayer.online.OnlineSubtitles
 import com.tmplayer.player.AudioDownmix
+import com.tmplayer.player.InstalledPlayers
+import com.tmplayer.player.NightModeLevel
+import com.tmplayer.player.PlayerChoice
 import com.tmplayer.player.SubtitlePosition
 import com.tmplayer.player.SubtitleSize
 import com.tmplayer.player.SubtitleStyle
@@ -329,6 +332,7 @@ fun SettingsScreen(
         initialValue = com.tmplayer.player.RollingBufferStrategy.Balanced,
     )
     val rollingAutoClean by settings.rollingBufferAutoClean.collectAsStateWithLifecycle(initialValue = true)
+    val rollingBufferEnabled by settings.rollingBufferEnabled.collectAsStateWithLifecycle(initialValue = true)
     val removeAfterWatching by settings.removeAfterWatching.collectAsStateWithLifecycle(initialValue = false)
     val autoplayNext by settings.autoplayNext.collectAsStateWithLifecycle(initialValue = true)
     val resumeRewindMs by settings.resumeRewindMs.collectAsStateWithLifecycle(initialValue = ResumeRewind.DEFAULT_MS)
@@ -351,6 +355,11 @@ fun SettingsScreen(
     val touchPrefs by settings.touchPrefs.collectAsStateWithLifecycle(initialValue = TouchPrefs())
     val downmixChoice by settings.downmixChoice.collectAsStateWithLifecycle(initialValue = null)
     val evenVolume by settings.evenVolume.collectAsStateWithLifecycle(initialValue = true)
+    val nightModeLevel by settings.nightModeLevel.collectAsStateWithLifecycle(initialValue = NightModeLevel.Off)
+    val defaultPlayer by settings.defaultPlayer.collectAsStateWithLifecycle(initialValue = PlayerChoice.TmPlayer)
+    val installedPlayers by produceState(emptyList<InstalledPlayers.Found>(), context) {
+        value = InstalledPlayers.find(context)
+    }
     val backgroundAudio by settings.backgroundAudio.collectAsStateWithLifecycle(initialValue = false)
     val pipOnLeave by settings.pictureInPictureOnLeave.collectAsStateWithLifecycle(initialValue = true)
     val pipAvailable = LocalContext.current.hasPictureInPicture()
@@ -421,6 +430,8 @@ fun SettingsScreen(
     var showingLearnt by remember { mutableStateOf(false) }
     var trackPicker by remember { mutableStateOf<TrackLanguagePicker?>(null) }
     var pickingDecoder by remember { mutableStateOf(false) }
+    var pickingDefaultPlayer by remember { mutableStateOf(false) }
+    var pickingNightAudio by remember { mutableStateOf(false) }
     var editingSizes by remember { mutableStateOf(false) }
     var whatsNew by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
@@ -949,6 +960,21 @@ fun SettingsScreen(
                     )
                 }
                 item {
+                    val playerLabel = when (val choice = defaultPlayer) {
+                        PlayerChoice.TmPlayer -> s.settingsDefaultPlayerBuiltIn
+                        PlayerChoice.Ask -> s.settingsDefaultPlayerAsk
+                        is PlayerChoice.App -> installedPlayers.firstOrNull {
+                            it.app.packageName == choice.packageName && it.app.className == choice.className
+                        }?.app?.label?.ifBlank { null } ?: choice.packageName
+                    }
+                    ActionRow(
+                        title = s.settingsDefaultPlayer,
+                        subtitle = playerLabel,
+                        icon = TmIcons.OpenExternal,
+                        onClick = { pickingDefaultPlayer = true },
+                    )
+                }
+                item {
                     ToggleRow(
                         title = s.settingsDetailFirst,
                         subtitle = if (detailFirst) s.settingsDetailFirstOn(device) else s.settingsDetailFirstOff(device),
@@ -1000,6 +1026,20 @@ fun SettingsScreen(
                         icon = ImageVector.vectorResource(R.drawable.ic_volume),
                         checked = evenVolume,
                         onToggle = { scope.launch { settings.setEvenVolume(!evenVolume) } },
+                    )
+                }
+                item {
+                    val nightAudioSummary = when (nightModeLevel) {
+                        NightModeLevel.Off -> s.settingsNightModeAudioOff
+                        NightModeLevel.Light -> s.settingsNightModeAudioLight
+                        NightModeLevel.Medium -> s.settingsNightModeAudioMedium
+                        NightModeLevel.Strong -> s.settingsNightModeAudioStrong
+                    }
+                    ActionRow(
+                        title = s.settingsNightModeAudio,
+                        subtitle = nightAudioSummary,
+                        icon = ImageVector.vectorResource(R.drawable.ic_volume),
+                        onClick = { pickingNightAudio = true },
                     )
                 }
                 // The phone only: a television has no screen to turn off and nothing else to switch to.
@@ -1396,6 +1436,28 @@ fun SettingsScreen(
                     )
                 }
                 settingsNote { SettingsNoteText(s.settingsHomeFollowsAddedChosen) }
+                item(key = "home_catalog_categories") {
+                    ActionRow(
+                        title = s.catalogsCategoriesHeading,
+                        subtitle = s.catalogsCategoriesBlurb,
+                        icon = TmIcons.Grid,
+                        onClick = {
+                            com.tmplayer.ui.browse.CatalogRequests.askCategories()
+                            onBack()
+                        },
+                    )
+                }
+                item(key = "home_catalog_settings") {
+                    ActionRow(
+                        title = s.catalogsSettingsTitle,
+                        subtitle = s.catalogsOrderAndHideHint,
+                        icon = TmIcons.List,
+                        onClick = {
+                            com.tmplayer.ui.browse.CatalogRequests.askSettings()
+                            onBack()
+                        },
+                    )
+                }
             }
 
             // What TMPlayer puts on the Android TV home screen, a page of its own rather than two rows
@@ -1543,6 +1605,15 @@ fun SettingsScreen(
                             },
                         )
                     }
+                }
+                item(key = "rolling-buffer-enabled") {
+                    ToggleRow(
+                        title = s.settingsRollingBufferEnabled,
+                        subtitle = if (rollingBufferEnabled) s.settingsRollingBufferEnabledOn else s.settingsRollingBufferEnabledOff,
+                        icon = TmIcons.Archive,
+                        checked = rollingBufferEnabled,
+                        onToggle = { scope.launch { settings.setRollingBufferEnabled(!rollingBufferEnabled) } },
+                    )
                 }
                 item(key = "rolling-buffer-minutes") {
                     val index = rollingMinutePresets.indexOf(rollingMinutes)
@@ -2362,6 +2433,21 @@ fun SettingsScreen(
             current = videoDecoder,
             onPick = { next -> scope.launch { settings.setVideoDecoder(next) } },
             onClose = { pickingDecoder = false },
+        )
+    }
+    if (pickingDefaultPlayer) {
+        DefaultPlayerSheet(
+            current = defaultPlayer,
+            installed = installedPlayers,
+            onPick = { next -> scope.launch { settings.setDefaultPlayer(next) } },
+            onClose = { pickingDefaultPlayer = false },
+        )
+    }
+    if (pickingNightAudio) {
+        NightAudioSheet(
+            current = nightModeLevel,
+            onPick = { next -> scope.launch { settings.setNightModeLevel(next) } },
+            onClose = { pickingNightAudio = false },
         )
     }
     trackPicker?.let { picker ->
@@ -3794,3 +3880,90 @@ private fun NoticeToggleRow(
 
 /** How long Undo stands in for Back to the defaults. */
 private const val APPEARANCE_UNDO_MS = 10_000L
+
+@Composable
+private fun DefaultPlayerSheet(
+    current: PlayerChoice,
+    installed: List<InstalledPlayers.Found>,
+    onPick: (PlayerChoice) -> Unit,
+    onClose: () -> Unit,
+) {
+    val s = LocalStrings.current
+    val focus = remember { FocusRequester() }
+    ChoiceSheet(
+        title = s.settingsDefaultPlayer,
+        note = s.settingsDefaultPlayerDetail,
+        onDismiss = onClose,
+        onClose = onClose,
+    ) {
+        ChoiceList {
+            ChoiceLine(
+                title = s.settingsDefaultPlayerBuiltIn,
+                selected = current == PlayerChoice.TmPlayer,
+                modifier = if (current == PlayerChoice.TmPlayer) Modifier.focusRequester(focus) else Modifier,
+            ) {
+                onPick(PlayerChoice.TmPlayer)
+                onClose()
+            }
+            ChoiceLine(
+                title = s.settingsDefaultPlayerAsk,
+                selected = current == PlayerChoice.Ask,
+                modifier = if (current == PlayerChoice.Ask) Modifier.focusRequester(focus) else Modifier,
+            ) {
+                onPick(PlayerChoice.Ask)
+                onClose()
+            }
+            installed.forEach { found ->
+                val choice = PlayerChoice.App(found.app.packageName, found.app.className)
+                val selected = current == choice
+                ChoiceLine(
+                    title = found.app.label.ifBlank { found.app.packageName },
+                    detail = found.app.packageName,
+                    selected = selected,
+                    modifier = if (selected) Modifier.focusRequester(focus) else Modifier,
+                ) {
+                    onPick(choice)
+                    onClose()
+                }
+            }
+        }
+        FocusOnOpen(focus)
+    }
+}
+
+@Composable
+private fun NightAudioSheet(
+    current: NightModeLevel,
+    onPick: (NightModeLevel) -> Unit,
+    onClose: () -> Unit,
+) {
+    val s = LocalStrings.current
+    val focus = remember { FocusRequester() }
+    ChoiceSheet(
+        title = s.settingsNightModeAudio,
+        note = s.settingsNightModeAudioDetail,
+        onDismiss = onClose,
+        onClose = onClose,
+    ) {
+        ChoiceList {
+            NightModeLevel.entries.forEach { level ->
+                val label = when (level) {
+                    NightModeLevel.Off -> s.settingsNightModeAudioOff
+                    NightModeLevel.Light -> s.settingsNightModeAudioLight
+                    NightModeLevel.Medium -> s.settingsNightModeAudioMedium
+                    NightModeLevel.Strong -> s.settingsNightModeAudioStrong
+                }
+                val selected = level == current
+                ChoiceLine(
+                    title = label,
+                    selected = selected,
+                    modifier = if (selected) Modifier.focusRequester(focus) else Modifier,
+                ) {
+                    onPick(level)
+                    onClose()
+                }
+            }
+        }
+        FocusOnOpen(focus)
+    }
+}

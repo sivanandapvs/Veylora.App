@@ -11,15 +11,20 @@ import dev.g000sha256.tdl.dto.MessageDocument
 internal fun archiveOf(message: Message): ArchiveFile? {
     val document = (message.content as? MessageDocument)?.document ?: return null
     val name = document.fileName.orEmpty()
-    val kind = Archives.kindOf(name, document.mimeType.orEmpty()) ?: return null
+    val size = document.document.size.takeIf { it > 0 } ?: document.document.expectedSize
+    val mime = document.mimeType.orEmpty()
+    val kind = Archives.kindOf(name, mime) ?: return null
+    if (!Archives.worthListing(name, size, mime)) return null
+    val caption = (message.content as? MessageDocument)?.caption?.text
     return ArchiveFile(
         chatId = message.chatId,
         messageId = message.id,
         fileId = document.document.id,
         fileName = name,
-        sizeBytes = document.document.size.takeIf { it > 0 } ?: document.document.expectedSize,
+        sizeBytes = size,
         date = message.date,
         kind = kind,
         volume = Archives.isVolume(name),
+        locked = Archives.looksLocked(name, caption),
     )
 }

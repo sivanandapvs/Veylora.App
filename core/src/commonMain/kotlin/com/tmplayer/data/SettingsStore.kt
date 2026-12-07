@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.tmplayer.player.LowStorageWindow
+import com.tmplayer.player.NightModeLevel
+import com.tmplayer.player.PlayerChoice
 import com.tmplayer.player.RollingBufferCalculator
 import com.tmplayer.player.RollingBufferStrategy
 import com.tmplayer.player.SpeedMemory
@@ -46,6 +48,7 @@ private val COMPACT_NAV = booleanPreferencesKey("compact_nav")
 private val DOWNMIX_STEREO = booleanPreferencesKey("downmix_stereo")
 private val VOLUME_BOOST = booleanPreferencesKey("volume_boost")
 private val NIGHT_MODE = booleanPreferencesKey("night_mode")
+private val NIGHT_MODE_LEVEL = stringPreferencesKey("night_mode_level")
 private val EVEN_VOLUME = booleanPreferencesKey("even_volume")
 
 /** Defaults the platform sets at start, where one device differs from another. */
@@ -86,6 +89,7 @@ private val SAVE_MOBILE_DATA = booleanPreferencesKey("save_mobile_data")
 private val REMOVE_AFTER_WATCHING = booleanPreferencesKey("remove_after_watching")
 private val LOW_STORAGE_BYTE_LIMIT = longPreferencesKey("low_storage_byte_limit")
 private val LOW_STORAGE_MODE = booleanPreferencesKey("low_storage_mode")
+private val ROLLING_BUFFER_ENABLED = booleanPreferencesKey("rolling_buffer_enabled")
 private val ROLLING_BUFFER_MINUTES = longPreferencesKey("rolling_buffer_minutes")
 private val ROLLING_BUFFER_STARTUP_SEC = longPreferencesKey("rolling_buffer_startup_sec")
 private val ROLLING_BUFFER_STRATEGY = stringPreferencesKey("rolling_buffer_strategy")
@@ -295,8 +299,10 @@ private val SUBTITLE_EDGE = stringPreferencesKey("subtitle_edge")
 private val SUBTITLE_FACE = stringPreferencesKey("subtitle_face")
 private val SUBTITLE_BOLD = booleanPreferencesKey("subtitle_bold")
 
-// Android's video decoder choice. See [VideoDecoder].
+// Android's video decoder and default player choices. See [VideoDecoder], [PlayerChoice].
 private val VIDEO_DECODER = stringPreferencesKey("video_decoder")
+private val DEFAULT_PLAYER = stringPreferencesKey("default_player")
+private val EXTERNAL_HINT_SEEN = booleanPreferencesKey("external_hint_seen")
 
 // The app-wide languages, under the series memory. See [TrackPreferences].
 private val PREFERRED_AUDIO = stringPreferencesKey("preferred_audio_language")
@@ -445,7 +451,12 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
 
     internal suspend fun editCatalogPreferences(stamp: AccountStamp, change: (CatalogPreferences) -> CatalogPreferences) =
         owned(stamp) {
-            prefs.edit { it[CATALOG_PREFS] = catalogJson.encodeToString(change(catalogDecode(it[CATALOG_PREFS], CatalogPreferences()))) }
+            prefs.edit {
+                val now = System.currentTimeMillis()
+                val next = change(catalogDecode(it[CATALOG_PREFS], CatalogPreferences())).copy(updatedAt = now)
+                it[CATALOG_PREFS] = catalogJson.encodeToString(next)
+                it[CATALOG_PREFS_AT] = now
+            }
         }
 
     internal suspend fun saveCatalogIndex(stamp: AccountStamp, index: CatalogIndex) = owned(stamp) {
@@ -454,8 +465,84 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
 
     internal suspend fun editCustomCatalogs(stamp: AccountStamp, change: (List<CatalogCustom>) -> List<CatalogCustom>) =
         owned(stamp) {
-            prefs.edit { it[CATALOG_CUSTOM] = catalogJson.encodeToString(change(catalogDecode(it[CATALOG_CUSTOM], emptyList()))) }
+            prefs.edit {
+                val now = System.currentTimeMillis()
+                val before = catalogDecode(it[CATALOG_CUSTOM], emptyList<CatalogCustom>())
+                val prevById = before.associateBy { c -> c.id }
+                val rawNext = change(before)
+                val next = rawNext.map { item ->
+                    val prev = prevById[item.id]
+                    if (prev == item && item.updatedAt > 0L) item else item.copy(updatedAt = maxOf(item.updatedAt, now))
+                }
+                val keptIds = next.mapTo(HashSet()) { c -> c.id }
+                for (oldId in prevById.keys) {
+                    if (oldId !in keptIds) it[longPreferencesKey(SyncDocuments.CATALOG_REMOVAL_PREFIX + oldId)] = now
+                }
+                for (id in keptIds) {
+                    it.remove(longPreferencesKey(SyncDocuments.CATALOG_REMOVAL_PREFIX + id))
+                }
+                it[CATALOG_CUSTOM] = catalogJson.encodeToString(next)
+            }
         }
+
+    internal suspend fun applySyncedCatalogPreferences(incoming: CatalogPreferences?, incomingAt: Long): Int {
+        if (incoming == null) return 0
+        var changed = 0
+        prefs.edit { prefs ->
+            val currentRaw = prefs[CATALOG_PREFS]
+            val current = catalogDecode(currentRaw, CatalogPreferences())
+            val localAt = maxOf(prefs[CATALOG_PREFS_AT] ?: 0L, current.updatedAt)
+            val remoteAt = maxOf(incomingAt, incoming.updatedAt)
+            if (currentRaw == null || (remoteAt > localAt && current != incoming)) {
+                prefs[CATALOG_PREFS] = catalogJson.encodeToString(incoming.copy(updatedAt = remoteAt))
+                prefs[CATALOG_PREFS_AT] = remoteAt
+                changed = 1
+            }
+        }
+        return changed
+    }
+
+    internal suspend fun applySyncedCustomCatalogs(
+        add: List<CatalogCustom>,
+        remove: Map<String, Long>,
+        accountId: Long,
+    ): Int {
+        if (add.isEmpty() && remove.isEmpty()) return 0
+        var changed = 0
+        val activePrincipal = Accounts.active.catalogPrincipal().takeIf { it.isNotBlank() }.orEmpty()
+        val knownPrincipals = Accounts.book?.list?.value?.profiles?.mapTo(HashSet()) { it.catalogPrincipal() }.orEmpty()
+        fun remapOwner(owner: String): String = when {
+            owner.isBlank() || owner in knownPrincipals -> owner
+            activePrincipal.isNotBlank() && accountId != 0L && owner.endsWith(":$accountId") -> activePrincipal
+            else -> owner
+        }
+        prefs.edit { prefs ->
+            val current = catalogDecode(prefs[CATALOG_CUSTOM], emptyList<CatalogCustom>())
+            val byId = LinkedHashMap<String, CatalogCustom>(current.size + add.size)
+            current.forEach { byId[it.id] = it }
+            for (incoming in add) {
+                val gone = longPreferencesKey(SyncDocuments.CATALOG_REMOVAL_PREFIX + incoming.id)
+                val removedAt = prefs[gone] ?: 0L
+                val existing = byId[incoming.id]
+                if (removedAt > incoming.updatedAt) continue
+                if (existing != null && existing.updatedAt >= incoming.updatedAt) continue
+                byId[incoming.id] = incoming.copy(owner = remapOwner(incoming.owner))
+                prefs.remove(gone)
+                changed++
+            }
+            for ((id, at) in remove) {
+                val existing = byId[id] ?: continue
+                if (existing.updatedAt >= at) continue
+                byId.remove(id)
+                prefs[longPreferencesKey(SyncDocuments.CATALOG_REMOVAL_PREFIX + id)] = at
+                changed++
+            }
+            if (changed > 0) {
+                prefs[CATALOG_CUSTOM] = catalogJson.encodeToString(byId.values.toList())
+            }
+        }
+        return changed
+    }
 
     // ---- added chats ------------------------------------------------------------------------
 
@@ -864,6 +951,15 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         prefs.edit { it[LOW_STORAGE_BYTE_LIMIT] = LowStorageWindow.byteLimit(value) }
     }
 
+    /** Whether 15-minute rolling buffer mode is enabled by default during streaming. */
+    val rollingBufferEnabled: Flow<Boolean> = read { it[ROLLING_BUFFER_ENABLED] ?: true }
+
+    suspend fun rollingBufferEnabledNow(): Boolean = prefs.data.first()[ROLLING_BUFFER_ENABLED] ?: true
+
+    suspend fun setRollingBufferEnabled(enabled: Boolean) {
+        prefs.edit { it[ROLLING_BUFFER_ENABLED] = enabled }
+    }
+
     /** Forward rolling buffer target in minutes ("Stream Fetch Bit Mode", default 15 minutes). */
     val rollingBufferMinutes: Flow<Long> = read { RollingBufferCalculator.minutes(it[ROLLING_BUFFER_MINUTES]) }
 
@@ -1020,14 +1116,30 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      * a low volume and an explosion does not wake the house. Unlike [volumeBoost] it makes the
      * loudest moments quieter rather than everything louder. Off until turned on, then kept.
      */
-    val nightMode: Flow<Boolean> = read { it[NIGHT_MODE] ?: false }
+    val nightModeLevel: Flow<NightModeLevel> = read { prefs ->
+        NightModeLevel.parse(prefs[NIGHT_MODE_LEVEL], legacyEnabled = prefs[NIGHT_MODE] ?: false)
+    }
+
+    suspend fun setNightModeLevel(level: NightModeLevel) {
+        prefs.edit {
+            it[NIGHT_MODE_LEVEL] = level.name
+            it[NIGHT_MODE] = level.isEnabled
+        }
+    }
+
+    suspend fun nightModeLevelNow(): NightModeLevel {
+        val prefs = prefs.data.first()
+        return NightModeLevel.parse(prefs[NIGHT_MODE_LEVEL], legacyEnabled = prefs[NIGHT_MODE] ?: false)
+    }
+
+    val nightMode: Flow<Boolean> = nightModeLevel.map { it.isEnabled }
 
     suspend fun setNightMode(value: Boolean) {
-        prefs.edit { it[NIGHT_MODE] = value }
+        setNightModeLevel(if (value) NightModeLevel.Medium else NightModeLevel.Off)
     }
 
     /** Read before the player is built, like [volumeBoostNow]. */
-    suspend fun nightModeNow(): Boolean = prefs.data.first()[NIGHT_MODE] ?: false
+    suspend fun nightModeNow(): Boolean = nightModeLevelNow().isEnabled
 
     /**
      * Even out volume: a track mastered quietly (a film made for a cinema, most surround tracks)
@@ -1995,6 +2107,25 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
         prefs.edit { it[VIDEO_DECODER] = decoder.name }
     }
 
+    // ---- default player ---------------------------------------------------------------------
+
+    val defaultPlayer: Flow<PlayerChoice> = read { PlayerChoice.parse(it[DEFAULT_PLAYER]) }
+
+    suspend fun defaultPlayerNow(): PlayerChoice = PlayerChoice.parse(prefs.data.first()[DEFAULT_PLAYER])
+
+    suspend fun setDefaultPlayer(choice: PlayerChoice) {
+        prefs.edit {
+            if (choice == PlayerChoice.TmPlayer) it.remove(DEFAULT_PLAYER)
+            else it[DEFAULT_PLAYER] = choice.encode()
+        }
+    }
+
+    suspend fun externalHintSeenNow(): Boolean = prefs.data.first()[EXTERNAL_HINT_SEEN] ?: false
+
+    suspend fun markExternalHintSeen() {
+        prefs.edit { it[EXTERNAL_HINT_SEEN] = true }
+    }
+
     /**
      * The offsets set for this file, kept beside its resume position.
      *
@@ -2738,11 +2869,11 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
     suspend fun copyToPlay(item: MediaItem): MediaItem {
         // Never a copy in a chat the kids lock hides.
         val copies = VideoCopies.visible(item.versions).takeIf { it.size > 1 } ?: return item
-        val started = continueWatching.first().mapTo(HashSet()) { progressKey(it.chatId, it.messageId) }
+        val started = continueWatching.first().mapTo(HashSet()) { it.progressKey }
         val picked = VideoCopies.pick(
             copies,
             chosen = copyPickFor(item),
-            started = { progressKey(it.chatId, it.messageId) in started },
+            started = { it.progressKey in started },
             habit = qualityHabitNow(),
             language = com.tmplayer.player.TrackLanguages.normalise(trackPreferencesNow().audioLanguage),
             tooSlow = VideoCopies.tooSlowHere,
@@ -2756,11 +2887,11 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
      */
     suspend fun copyPassedOver(item: MediaItem): MediaItem? {
         val copies = VideoCopies.visible(item.versions).takeIf { it.size > 1 } ?: return null
-        val started = continueWatching.first().mapTo(HashSet()) { progressKey(it.chatId, it.messageId) }
+        val started = continueWatching.first().mapTo(HashSet()) { it.progressKey }
         return VideoCopies.passedOver(
             copies,
             chosen = copyPickFor(item),
-            started = { progressKey(it.chatId, it.messageId) in started },
+            started = { it.progressKey in started },
             habit = qualityHabitNow(),
             language = com.tmplayer.player.TrackLanguages.normalise(trackPreferencesNow().audioLanguage),
             tooSlow = VideoCopies.tooSlowHere,
@@ -3293,5 +3424,6 @@ class SettingsStore(private val prefs: DataStore<Preferences>) : AllowedChatsSou
 
 
 private val CATALOG_PREFS = stringPreferencesKey("catalog_preferences")
+private val CATALOG_PREFS_AT = longPreferencesKey("catalog_prefs_at")
 private val CATALOG_INDEX = stringPreferencesKey("catalog_index")
 private val CATALOG_CUSTOM = stringPreferencesKey("catalog_custom")

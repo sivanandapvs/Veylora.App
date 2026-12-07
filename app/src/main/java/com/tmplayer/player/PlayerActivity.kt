@@ -383,8 +383,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
     /** Volume boost as the viewer left it, read before the player is built. */
     private var volumeBoostOn = false
 
-    /** Night mode for sound, as the viewer left it, read before the player is built. */
-    private var nightModeOn = false
+    /** Night mode audio preset (Off, Light +6dB, Medium +10dB, Strong +15dB), read before the player is built. */
+    private var nightModeLevel = NightModeLevel.Off
+    private val nightModeOn: Boolean get() = nightModeLevel.isEnabled
 
     /**
      * 3D video as chosen for this player ([Stereo3d]): off for every player built, and kept for
@@ -1750,6 +1751,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         from.removeExtra(EXTRA_PRESSED_AT)
         chatId = from.getLongExtra(EXTRA_CHAT_ID, 0)
         messageId = from.getLongExtra(EXTRA_MESSAGE_ID, 0)
+        zipEntryName = from.getStringExtra(EXTRA_ZIP_ENTRY).orEmpty()
         mediaTitle = from.getStringExtra(EXTRA_TITLE).orEmpty()
         mediaSubtitle = from.getStringExtra(EXTRA_SUBTITLE).orEmpty()
         mediaFileName = from.getStringExtra(EXTRA_FILE_NAME).orEmpty()
@@ -2030,7 +2032,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             val trackPrefsRead = async { runCatching { settings.trackPreferencesNow() }.getOrDefault(TrackPreferences()) }
             val downmixRead = async { runCatching { settings.downmixChoiceNow() }.getOrNull() }
             val boostRead = async { runCatching { settings.volumeBoostNow() }.getOrDefault(false) }
-            val nightRead = async { runCatching { settings.nightModeNow() }.getOrDefault(false) }
+            val nightRead = async { runCatching { settings.nightModeLevelNow() }.getOrDefault(NightModeLevel.Off) }
             val evenRead = async { runCatching { settings.evenVolumeNow() }.getOrDefault(true) }
             val silenceRead = async { runCatching { settings.skipSilenceNow() }.getOrDefault(false) }
             val decoderRead = async { runCatching { settings.videoDecoderNow() }.getOrDefault(com.tmplayer.data.VideoDecoder.Automatic) }
@@ -2097,9 +2099,10 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 }
                 holdFile(fileId)
                 claimTheWatchCache()
-                val streamsLow = boundTheStream(availability)
-                // Fetching the whole film first is exactly what Low storage mode is there to avoid.
-                val downloadFirst = !streamsLow && runCatching { settings.downloadBeforePlayingNow() }
+                val explicitLowStorage = runCatching { settings.lowStorageModeNow() }.getOrDefault(false)
+                boundTheStream(availability)
+                // Fetching the whole film first is disabled only when explicit Low storage mode is enabled.
+                val downloadFirst = !explicitLowStorage && runCatching { settings.downloadBeforePlayingNow() }
                     .getOrDefault(false)
                 if (downloadFirst && !fetchWholeFilm()) return@launch
             }
@@ -2121,7 +2124,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 (trackPlan.subtitles is SubtitlePlan.On || trackPlan.subtitles is SubtitlePlan.IfForeignAudio)
             downmixChoice = downmixRead.await()
             volumeBoostOn = boostRead.await()
-            nightModeOn = nightRead.await()
+            nightModeLevel = nightRead.await()
             evenVolumeOn = evenRead.await()
             skipSilence = silenceRead.await()
             videoDecoder = decoderRead.await()
@@ -2837,6 +2840,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         topicId = mediaTopicId,
         torBoxTransferName = cloudTransferName,
         identity = activeIdentity(),
+        zipEntryName = zipEntryName.ifBlank { null },
     )
 
     /**
@@ -3532,7 +3536,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 // After the fold, so the compressor hears the two channels that will be played.
                 val boost = VolumeBoostProcessor().also {
                     it.enabled = volumeBoostOn
-                    it.night = nightModeOn
+                    it.nightLevel = nightModeLevel
                     it.level = evenVolumeOn
                     volumeBoost = it
                 }
@@ -5027,7 +5031,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         // Whatever an earlier player of this file decided does not carry over.
         LowStorageStreams.revoke(fileId)
         if (availability == LocalFileAvailability.Complete || !hasMessage()) return false
-        if (!runCatching { settings.lowStorageModeNow() }.getOrDefault(false)) return false
+        val rollingEnabled = runCatching { settings.rollingBufferEnabledNow() }.getOrDefault(true)
+        val lowStorageOn = runCatching { settings.lowStorageModeNow() }.getOrDefault(false)
+        if (!rollingEnabled && !lowStorageOn) return false
         if (runCatching { settings.isKeptDownload(chatId, messageId) }.getOrDefault(true)) return false
         if (OfflineDownloads.isDownloading(fileId)) return false
         val free = runCatching { DiskSpace.read(applicationContext).freeBytes }.getOrDefault(0L)
@@ -5123,6 +5129,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
 
     /** Selected video inside a raw split ZIP; the joined archive itself is never a media item. */
     private var zipVideoSource: android.net.Uri? = null
+    private var zipEntryName: String = ""
 
     private data class ZipHandoff(
         val export: ZipHandoffProvider.Export?,
@@ -5260,9 +5267,9 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         boundPieces(streamed)
         val joined = joinedUri(sources)
         val diskStarts = archive.diskStarts(sources.map { it.second })
-        val result = runCatching {
+        val entries = runCatching {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.tmplayer.data.ZipEntries.video(archiveSize, diskStarts, zipRange(zipAwareFactory(client), joined))
+                com.tmplayer.data.ZipEntries.allVideos(archiveSize, diskStarts, zipRange(zipAwareFactory(client), joined))
             }
         }.getOrElse {
             stopPieceDownloads()
@@ -5270,6 +5277,12 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             letGoOfPieceBounds()
             showError(it.message ?: "Could not read ZIP", retryable = false)
             return false
+        }
+        val plan = com.tmplayer.data.ZipLibraryPlanner.classify(entries)
+        val result = if (plan != null) {
+            com.tmplayer.data.ZipLibraryPlanner.selectEntry(plan, zipEntryName.ifBlank { null })
+        } else {
+            entries.first()
         }
         if (result.method != 0) {
             stopPieceDownloads()
@@ -6707,6 +6720,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         override fun stereoDetail() = stereo.detailText()
         override fun volumeBoost() = volumeBoostOn
         override fun nightMode() = nightModeOn
+        override fun nightModeLevel() = nightModeLevel
         override fun evenVolume() = evenVolumeOn
         override fun sleepDetail() = sleepTimerDetail()
         override fun sleepChoice() = this@PlayerActivity.sleepChoice()
@@ -7049,11 +7063,18 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
      * so it does not click), and kept for every video. See [VolumeBoostProcessor].
      */
     private fun toggleNightMode() {
-        val on = !nightModeOn
-        nightModeOn = on
-        volumeBoost?.night = on
-        showGestureFeedback(if (on) L.playerNightModeOn else L.playerNightModeOff)
-        lifecycleScope.launch { runCatching { settings.setNightMode(on) } }
+        val order = NightModeLevel.entries
+        val next = order[(order.indexOf(nightModeLevel) + 1) % order.size]
+        nightModeLevel = next
+        volumeBoost?.nightLevel = next
+        val message = when (next) {
+            NightModeLevel.Off -> L.playerNightModeOff
+            NightModeLevel.Light -> L.playerNightModeLight
+            NightModeLevel.Medium -> L.playerNightModeMedium
+            NightModeLevel.Strong -> L.playerNightModeStrong
+        }
+        showGestureFeedback(message)
+        lifecycleScope.launch { runCatching { settings.setNightModeLevel(next) } }
     }
 
     /** 3D video is for a picture: not sound alone, and not while a cast plays the video. */
@@ -8836,10 +8857,30 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                             mediaTitle,
                         )
                     }
-                } else if (local != null) {
+                } else if (local != null && (local.file?.length() ?: 0L) < com.tmplayer.cast.LoopbackStream.LARGE_FILE_HANDOFF_BYTES) {
                     ExternalPlayer.handOverFile(this@PlayerActivity, local.file?.absolutePath ?: local.uri().toString(), mediaTitle)
                 } else {
-                    ExternalPlayer.handOver(this@PlayerActivity, fileId, mediaTitle)
+                    val mime = streamType(mediaMime, mediaFileName) ?: "video/*"
+                    val loopbackUrl = withContext(Dispatchers.IO) {
+                        runCatching {
+                            ExternalStreams.open(
+                                context = this@PlayerActivity,
+                                fileId = fileId,
+                                sizeBytes = fileSizeBytes,
+                                mime = mime,
+                                name = mediaFileName.ifBlank { mediaTitle },
+                                title = mediaTitle,
+                                downloaded = local?.file,
+                            )
+                        }.getOrNull()
+                    }
+                    if (!loopbackUrl.isNullOrBlank()) {
+                        ExternalPlayer.handOverUrl(this@PlayerActivity, loopbackUrl, mediaTitle, mime)
+                    } else if (local != null) {
+                        ExternalPlayer.handOverFile(this@PlayerActivity, local.file?.absolutePath ?: local.uri().toString(), mediaTitle)
+                    } else {
+                        ExternalPlayer.handOver(this@PlayerActivity, fileId, mediaTitle)
+                    }
                 }
             }.getOrElse { ExternalPlayer.Handoff.Refused(L.playerHandoffRefused) }
             when (outcome) {
@@ -8870,14 +8911,39 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         recoveryAttempts = 0
         showStatus(L.playerTryingAgain)
         val exo = player
-        if (exo != null) {
-            exo.prepare()
-            exo.playWhenReady = true
+        if (exo == null) {
+            lifecycleScope.launch {
+                val session = Td.awaitAuthorizedSession()
+                if (session.isCurrent()) startPlayback(session.client)
+            }
             return
         }
         lifecycleScope.launch {
-            val session = Td.awaitAuthorizedSession()
-            if (session.isCurrent()) startPlayback(session.client)
+            val refreshed = withContext(Dispatchers.IO) {
+                runCatching { Td.retryConnecting() }
+                if (fileId > 0) runCatching { Td.dropStalledDownload(fileId) }
+                if (hasMessage() && !downloadComplete && downloadedVideo == null && zipVideoSource == null && joinedSource == null) {
+                    runCatching { Td.currentFileId(chatId, messageId, fileId) }.getOrNull()?.takeIf { it > 0 }
+                } else {
+                    null
+                }
+            }
+            val current = player ?: return@launch
+            openingFilm = true
+            watchOpening()
+            if (refreshed != null && refreshed != fileId) {
+                val keepAt = current.currentPosition.takeIf { it > 0L } ?: resumeMs
+                fileId = refreshed
+                holdFile(fileId)
+                subtitleFiles.metadata = sessionMetadata()
+                current.stop()
+                current.setMediaItem(subtitleFiles.item(tdFileUri(fileId, streamType(mediaMime, mediaFileName))))
+                if (keepAt > 0L) current.seekTo(keepAt)
+            } else {
+                current.stop()
+            }
+            current.prepare()
+            current.playWhenReady = true
         }
     }
 
@@ -8968,24 +9034,30 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
             OpeningStall.Reason.Slow -> if (stalledMidPlay) L.playerStalledMidSlow else L.playerStalledSlow
         }
         val canDownload = canSaveToDownloads()
-        // Telegram's lighter copy (CP80), said where it applies. Not Telegram's cap on an account
-        // without Premium (CP83): the cap slows a download and never stops it, and this sheet is
-        // for nothing arriving at all, so it is said on the slow line only.
         val lighter = if (OpeningStall.reason(Td.link.value) == OpeningStall.Reason.Slow) lighterQuality() else null
+        val actions = StalledSheet.actions(
+            reason = OpeningStall.reason(Td.link.value),
+            canDownload = canDownload,
+            lighterCopy = lighter != null,
+            canOpenInAnotherApp = savable == true,
+        )
+        val allowDownload = StalledSheet.Action.DownloadFirst in actions
         val detail = listOfNotNull(
-            L.playerLighterHint.takeIf { lighter != null },
-            L.playerStalledDownloadHint.takeIf { canDownload },
+            StalledSheet.floodWaitSeconds(Td.floodWaitRemainingSeconds())
+                ?.let { L.playerStalledFloodWait(com.tmplayer.data.Failures.waitPhrase(it)) },
+            L.playerLighterHint.takeIf { StalledSheet.Action.LighterCopy in actions },
+            L.playerStalledDownloadHint.takeIf { allowDownload },
         ).joinToString("\n")
         statusDetail.visibility = if (detail.isNotEmpty()) View.VISIBLE else View.GONE
         statusDetail.text = detail
         statusLighter?.apply {
             text = lighter?.let { L.playerLighter(com.tmplayer.data.TelegramQualities.label(it.height)) }.orEmpty()
-            visibility = if (lighter != null) View.VISIBLE else View.GONE
+            visibility = if (StalledSheet.Action.LighterCopy in actions) View.VISIBLE else View.GONE
         }
-        statusBack?.visibility = View.VISIBLE
+        statusBack?.visibility = if (StalledSheet.Action.Back in actions) View.VISIBLE else View.GONE
         statusOpenWith?.apply {
             text = L.playerDownloadFirst
-            visibility = if (canDownload) View.VISIBLE else View.GONE
+            visibility = if (allowDownload) View.VISIBLE else View.GONE
         }
         statusReload?.apply {
             text = L.commonTryAgain
@@ -9018,12 +9090,29 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         // the dead download for a running one and never ask for the bytes (the same stall, again
         // and again until another video was watched).
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
+            val refreshed = withContext(Dispatchers.IO) {
                 runCatching { Td.retryConnecting() }
-                runCatching { Td.dropStalledDownload(fileId) }
+                if (fileId > 0) runCatching { Td.dropStalledDownload(fileId) }
+                if (hasMessage() && !downloadComplete && downloadedVideo == null && zipVideoSource == null && joinedSource == null) {
+                    runCatching { Td.currentFileId(chatId, messageId, fileId) }.getOrNull()?.takeIf { it > 0 }
+                } else {
+                    null
+                }
             }
             val current = player ?: return@launch
-            current.stop()
+            openingFilm = true
+            watchOpening()
+            if (refreshed != null && refreshed != fileId) {
+                val keepAt = current.currentPosition.takeIf { it > 0L } ?: resumeMs
+                fileId = refreshed
+                holdFile(fileId)
+                subtitleFiles.metadata = sessionMetadata()
+                current.stop()
+                current.setMediaItem(subtitleFiles.item(tdFileUri(fileId, streamType(mediaMime, mediaFileName))))
+                if (keepAt > 0L) current.seekTo(keepAt)
+            } else {
+                current.stop()
+            }
             current.prepare()
             current.playWhenReady = true
         }
@@ -9449,6 +9538,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
         private const val RELEASE_TIMEOUT_MS = 500L
         private const val EXTRA_CHAT_ID = "chat_id"
         private const val EXTRA_MESSAGE_ID = "message_id"
+        private const val EXTRA_ZIP_ENTRY = "zip_entry_name"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SUBTITLE = "subtitle"
         private const val EXTRA_FILE_NAME = "file_name"
@@ -9802,6 +9892,7 @@ class PlayerActivity : FragmentActivity(), TrackPickerHost {
                 putExtra(EXTRA_MINI_THUMBNAIL, item.miniThumbnail)
                 putExtra(EXTRA_CAN_BE_SAVED, item.canBeSaved)
                 putExtra(EXTRA_MIME, item.mimeType)
+                if (!item.zipEntryName.isNullOrBlank()) putExtra(EXTRA_ZIP_ENTRY, item.zipEntryName)
                 // Telegram's copies as the list read them, so the player need not read the message
                 // again before the first request to choose among them.
                 if (item.qualities.isNotEmpty()) {

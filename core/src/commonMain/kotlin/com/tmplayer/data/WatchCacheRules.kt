@@ -257,13 +257,29 @@ class WatchCacheRules(
         // Asked last, after the slow resolving above, so a video opened while that ran is spared.
         // Best effort: a path TDLib will not give yet is covered by the age rule below.
         val open = playing().mapNotNull { runCatching { td.localPathAnyway(it) }.getOrNull() }
+        val knownSet = (accounted + open).map(::canonical).toSet()
         val settled = now() - STRAY_MIN_AGE_MS
         var freed = capped
         for (stray in strays((accounted + open).toSet())) {
             if (stray.modifiedAt > settled) continue
             if (forget(stray)) freed += stray.bytes
         }
+        freed += cleanOrphanTempFiles(filesRoot(), settled, knownSet)
         freed
+    }
+
+    /** Removes abandoned `.tmp`/partial files in TDLib `temp/` older than [settled] and not owned by active playback/downloads. */
+    private fun cleanOrphanTempFiles(root: File, settled: Long, knownCanonical: Set<String>): Long {
+        val tempDir = File(root, "temp")
+        if (!tempDir.isDirectory) return 0L
+        var freed = 0L
+        tempDir.walkTopDown().maxDepth(3)
+            .filter { it.isFile && it.lastModified() <= settled && canonical(it.absolutePath) !in knownCanonical }
+            .forEach { file ->
+                val len = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) freed += len
+            }
+        return freed
     }
 
     /**

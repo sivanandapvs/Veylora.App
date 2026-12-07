@@ -22,7 +22,7 @@ object AccountKeys {
         "keep_place_card_seen", "keep_place_wrote_at",
         "last_chat", "kids_chats", "chat_snapshot", "account_snapshot", "recent_searches", "keep_next_shows",
         "new_video_seen", "new_video_offered", "episode_alert_seen", "episode_alert_told", "piece_gaps",
-        "catalog_preferences", "catalog_index", "cached_video_ids", "cached_video", "download_queue", "download_queue_db", "downloads_migrated", "signed_in",
+        "catalog_preferences", "catalog_prefs_at", "catalog_index", "cached_video_ids", "cached_video", "download_queue", "download_queue_db", "downloads_migrated", "signed_in",
     )
 
     /**
@@ -31,7 +31,7 @@ object AccountKeys {
      */
     val ACCOUNT_PREFIXES: List<String> = listOf(
         "resume_", "duration_", "meta_", "delay_", "topic_", "vsort_", "vfilter_", "vfacets_", "dl_", "wc_", "copy_pick_",
-        VideoCorrections.PREFIX, "fixat_", "xfix_",
+        VideoCorrections.PREFIX, "fixat_", "xfix_", "xcat_",
     )
 
     /**
@@ -42,11 +42,11 @@ object AccountKeys {
     val DEVICE: Set<String> = setOf(
         "catalog_custom", "player_hint_seen", "first_video_tip_dismissed", "tv_browse_hint_seen", "hints_seen", "online_meta_notice_dismissed",
         "online_meta_invite_seen", "open_last_chat", "download_before_playing", "autoplay_next", "detail_first",
-        "series_only_mine", "compact_nav", "downmix_stereo", "volume_boost", "night_mode", "even_volume",
+        "series_only_mine", "compact_nav", "downmix_stereo", "volume_boost", "night_mode", "night_mode_level", "even_volume",
         "player_volume", "skip_silence", "background_audio", "pip_on_leave", "mini_player", "rewind_on_resume_ms",
         "wifi_only_downloads", "pause_downloads_while_playing", "save_mobile_data", "mobile_data",
         "remove_after_watching", "low_storage_mode", "low_storage_byte_limit",
-        "rolling_buffer_minutes", "rolling_buffer_startup_sec", "rolling_buffer_strategy", "rolling_buffer_auto_clean",
+        "rolling_buffer_enabled", "rolling_buffer_minutes", "rolling_buffer_startup_sec", "rolling_buffer_strategy", "rolling_buffer_auto_clean",
         "download_root", "download_root_pending",
         "lighter_pictures", "reduce_motion", "high_contrast_focus", "device_card_dismissed", "device_hint_shown", "trickplay",
         "watch_next", "tv_channels", "home_carousel", "home_continue", "home_recent", "home_starred_rows",

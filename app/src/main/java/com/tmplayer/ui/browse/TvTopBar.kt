@@ -263,6 +263,12 @@ internal fun TvTopBar(
                 add(MenuAction(s.browseTabHistory, TmIcons.History, detail = nav.watchingCount.takeIf { it > 0 }?.toString(), onSelect = go { nav.onHistory(HistoryTab.Continue) }))
                 add(MenuAction(s.profileWatched, TmIcons.Check, detail = nav.watchedCount.takeIf { it > 0 }?.toString(), onSelect = go { nav.onHistory(HistoryTab.Watched) }))
                 add(MenuAction(s.browseTabWatchLater, TmIcons.Clock, onSelect = go { nav.onHistory(HistoryTab.WatchLater) }))
+                nav.onCategories?.let { openCategories ->
+                    add(MenuAction(s.navCategories, TmIcons.Grid, onSelect = go(openCategories)))
+                }
+                nav.onCatalogSettings?.let { openCatalogs ->
+                    add(MenuAction(s.navCatalogs, TmIcons.List, onSelect = go(openCatalogs)))
+                }
                 nav.onTorBox?.let { openTorBox ->
                     add(MenuAction(s.homeProviderTorbox, TmIcons.FolderOpen, detail = if (nav.torBoxConnected) s.navOpen else null, onSelect = go(openTorBox)))
                 }

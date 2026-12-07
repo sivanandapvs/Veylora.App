@@ -1214,6 +1214,9 @@ private fun Root() {
             return
         }
         val chatTitle = if (item.chatId == requested.chatId) requestedChat else CopyHandoff.chatTitleOf(item) ?: requestedChat
+        if (!confirmed && com.tmplayer.player.ExternalPlayRouter.take(context, settings, item, chatTitle)) {
+            return
+        }
         // Off the main thread for the whole of the decision. Everything between here and the plan
         // is blocking work: two stat() calls to see whether the file is on disk, a statvfs() for
         // the free space, a walk of every download record, and a TDLib round trip per record to
@@ -1943,6 +1946,14 @@ private fun Root() {
                 openSettings()
                 settingsPage = SettingsPage.Appearance
             },
+            onCategories = {
+                browseTo(BrowseSection.of(BrowseTab.Home))
+                com.tmplayer.ui.browse.CatalogRequests.askCategories()
+            },
+            onCatalogSettings = {
+                browseTo(BrowseSection.of(BrowseTab.Home))
+                com.tmplayer.ui.browse.CatalogRequests.askSettings()
+            },
         )
 
         // The television's top bar over Downloads, as it is over the browser's pages. Settings has
@@ -2414,6 +2425,9 @@ private fun Root() {
             )
         }
         if (pickingLanguage) LanguageDialog(settings, onClose = { pickingLanguage = false })
+        com.tmplayer.player.ExternalPlayHost(settings = settings) { item, chat ->
+            play(item, chatTitle = chat)
+        }
         // The one-time hint (CP68): the player dropped frames or the system ran short of memory.
         // Once per install, in the shell, and only with something to offer.
         DeviceStruggleHint(settings, inShell = inShell && !showUpdate && noticeLanguage == null)

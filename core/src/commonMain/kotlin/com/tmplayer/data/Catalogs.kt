@@ -18,7 +18,7 @@ object Catalogs {
         names.map { CatalogDefinition(it.lowercase().replace(' ', '-'), it, group) }
 
     val defaults = definitions(
-        CatalogGroup.Default, "Recently Added", "Popular", "Trending", "Telegram Library", "TorBox Library", "Continue Watching", "Favorites",
+        CatalogGroup.Default, "Recently Added", "Popular", "Featured", "Trending", "Telegram Library", "TorBox Library", "Continue Watching", "Favorites",
     )
     val automatic = definitions(
         CatalogGroup.Language, "Bollywood", "Hollywood", "Anime", "K-Drama", "Bengali", "South Indian",
@@ -28,9 +28,9 @@ object Catalogs {
         "ZEE5", "SonyLIV", "MX Player", "Crunchyroll",
     )
     val all = defaults + automatic
-    val defaultEnabled = setOf("recently-added", "popular", "latest-releases", "top-rated")
+    val defaultEnabled = setOf("recently-added", "popular", "featured", "latest-releases", "top-rated")
     val regions = java.util.Locale.getISOCountries().toSet()
-    const val SCHEMA = 1
+    const val SCHEMA = 2
 }
 
 @Serializable
@@ -64,29 +64,35 @@ object CatalogClassification {
         "kn" to "kannada", "ja" to "japanese", "ko" to "korean",
     )
     private val aliases = mapOf(
-        "netflix" to "netflix", "netflix standard with ads" to "netflix",
+        "netflix" to "netflix", "netflix standard with ads" to "netflix", "netflix basic with ads" to "netflix",
         "amazon prime video" to "prime-video", "prime video" to "prime-video",
-        "amazon prime video with ads" to "prime-video",
+        "amazon prime video with ads" to "prime-video", "amazon video" to "prime-video",
         "hotstar" to "hotstar", "jiohotstar" to "hotstar", "disney+ hotstar" to "hotstar",
         "disney plus hotstar" to "hotstar", "apple tv+" to "apple-tv", "apple tv plus" to "apple-tv",
         "apple tv" to "apple-tv", "hulu" to "hulu", "hbo" to "hbo", "hbo max" to "hbo", "max" to "hbo",
+        "max amazon channel" to "hbo",
         "jiocinema" to "jiocinema", "jio cinema" to "jiocinema", "zee5" to "zee5",
         "sonyliv" to "sonyliv", "sony liv" to "sonyliv", "mx player" to "mx-player",
         "amazon mx player" to "mx-player", "crunchyroll" to "crunchyroll",
     )
 
-    fun provider(name: String): String? = aliases[name.trim().lowercase().replace(Regex("\\s+"), " ")]
+    fun provider(name: String): String? {
+        val clean = name.trim().lowercase().replace(Regex("\\s+"), " ")
+        return aliases[clean]
+    }
 
     fun memberships(title: CatalogTitle, minimumRating: Double, today: LocalDate): Set<String> = buildSet {
         val language = title.language?.lowercase()?.substringBefore('-')
         val countries = title.countries.map(String::uppercase).toSet()
         languages[language]?.let { add(it) }
-        if (language == "hi" && "IN" in countries) add("bollywood")
-        if (language == "en" && "US" in countries) add("hollywood")
+        if (language == "hi" && ("IN" in countries || countries.isEmpty())) add("bollywood")
+        if (language == "en" && ("US" in countries || countries.isEmpty())) add("hollywood")
         if (language in setOf("ta", "te", "ml", "kn")) add("south-indian")
         val genres = title.genres.map(String::lowercase).toSet()
-        if (language == "ko" && "KR" in countries && "drama" in genres) add("k-drama")
-        if (title.anime || (language == "ja" && "JP" in countries && "animation" in genres)) add("anime")
+        if (language == "ko" && (title.type == CatalogType.Series || "drama" in genres)) add("k-drama")
+        if (title.anime || (language == "ja" && "JP" in countries && ("animation" in genres || "anime" in genres))) {
+            add("anime")
+        }
         if (title.rating?.let { it in minimumRating..10.0 && it > 0 } == true) add("top-rated")
         if (title.release(today) != null) add("latest-releases")
         title.providers.mapNotNullTo(this, ::provider)
@@ -109,6 +115,7 @@ data class CatalogCustom(
     val unavailableMembers: Map<String, CatalogTitle> = emptyMap(),
     val exclusiveFrom: Set<String> = emptySet(),
     val searchable: Boolean = true,
+    val updatedAt: Long = 0L,
 ) {
     fun visibleTo(profile: String): Boolean = profile == owner || when (visibility) {
         CatalogVisibility.Public -> profile.isNotBlank()
@@ -129,11 +136,13 @@ data class CatalogPreferences(
     val sorts: Map<String, CatalogSort> = emptyMap(),
     val region: String = "IN",
     val minimumRating: Double = 7.0,
+    val updatedAt: Long = 0L,
 ) {
-    fun ordered(ids: List<String>, type: CatalogType): List<String> {
-        val entries = ids.map { entry(it, type) }
-        return (order.filter { it in entries } + entries).distinct()
-    }
+    fun ordered(ids: List<String>, type: CatalogType): List<String> =
+        orderedEntries(ids.map { entry(it, type) })
+
+    fun orderedEntries(entries: List<String>): List<String> =
+        (order.filter { it in entries } + entries).distinct()
 
     fun move(ids: List<String>, type: CatalogType, key: String, to: Int): CatalogPreferences {
         val ordered = ordered(ids, type).toMutableList()
@@ -143,6 +152,14 @@ data class CatalogPreferences(
         return copy(order = order.filterNot { it.endsWith("/${type.name}") } + ordered)
     }
 
+    fun moveEntry(entries: List<String>, key: String, to: Int): CatalogPreferences {
+        val list = orderedEntries(entries).toMutableList()
+        if (key !in list || to !in list.indices) return this
+        list.remove(key)
+        list.add(to, key)
+        return copy(order = (list + order.filterNot { it in list }).distinct())
+    }
+
     companion object {
         fun entry(id: String, type: CatalogType) = "$id/${type.name}"
     }
@@ -150,6 +167,10 @@ data class CatalogPreferences(
 
 internal fun supports(selection: CatalogType, type: CatalogType) =
     selection == CatalogType.Both || type == CatalogType.Both || selection == type
+
+data class CatalogShelfEntry(val definition: CatalogDefinition, val type: CatalogType) {
+    val key: String get() = CatalogPreferences.entry(definition.id, type)
+}
 
 class CatalogBrowse(
     private val profile: String,
@@ -205,6 +226,25 @@ class CatalogBrowse(
         }
     }
 
+    /** Interleaved (Movies, Series) catalog sequence honoring unified [CatalogPreferences.order]. */
+    fun orderedAll(includeHidden: Boolean = false): List<CatalogShelfEntry> {
+        val pairs = buildMap<String, CatalogShelfEntry> {
+            for (def in definitions()) {
+                val allowed = custom[def.id]?.type ?: CatalogType.Both
+                for (t in listOf(CatalogType.Movies, CatalogType.Series)) {
+                    if (supports(allowed, t)) {
+                        val entry = CatalogShelfEntry(def, t)
+                        put(entry.key, entry)
+                    }
+                }
+            }
+        }
+        return preferences.orderedEntries(pairs.keys.toList()).mapNotNull { key ->
+            val entry = pairs[key] ?: return@mapNotNull null
+            entry.takeIf { includeHidden || (entry.definition.id in preferences.enabled && key !in preferences.hidden) }
+        }
+    }
+
     fun query(
         id: String,
         type: CatalogType,
@@ -223,6 +263,7 @@ class CatalogBrowse(
                 else id !in exclusiveBySource[title.sourceKey].orEmpty() && when (id) {
                     "recently-added" -> title.sourceKey.isNotBlank()
                     "popular" -> title.votes > 0
+                    "featured" -> title.votes > 0 || (title.rating ?: 0.0) >= 6.5 || !title.poster.isNullOrBlank()
                     "trending" -> title.workKey in trending
                     "continue-watching" -> title.sourceKey in continuing
                     "favorites" -> (MediaIdentity.parse(title.sourceKey) as? MediaIdentity.Telegram)?.chatId?.let { it in favoriteChats } == true
@@ -244,6 +285,7 @@ class CatalogBrowse(
                 "top-rated" -> rating
                 "latest-releases" -> release
                 "popular" -> compareByDescending<CatalogTitle> { it.votes }.then(rating)
+                "featured" -> compareByDescending<CatalogTitle> { it.rating ?: 0.0 }.thenByDescending { it.votes }.then(added)
                 "trending" -> compareBy { trending[it.workKey] }
                 else -> added
             }

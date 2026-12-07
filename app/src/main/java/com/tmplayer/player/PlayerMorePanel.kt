@@ -129,6 +129,7 @@ interface PlayerMoreHost {
     fun stereoDetail(): String?
     fun volumeBoost(): Boolean
     fun nightMode(): Boolean
+    fun nightModeLevel(): NightModeLevel = if (nightMode()) NightModeLevel.Medium else NightModeLevel.Off
     fun evenVolume(): Boolean
     fun sleepDetail(): String?
     fun sleepChoice(): Int?
@@ -439,7 +440,16 @@ class PlayerMorePanel(
             Kind.Stereo -> Line(kind, s.playerStereo, TmIcons.Visibility, host.stereoDetail() ?: s.commonOff)
             Kind.Speed -> Line(kind, s.playerSpeed, ImageVector.vectorResource(R.drawable.ic_speed), PlaybackSpeed.label(host.speed()))
             Kind.VolumeBoost -> Line(kind, s.playerVolumeBoost, volume, if (host.volumeBoost()) s.playerVolumeBoostOnDetail else s.commonOff)
-            Kind.NightMode -> Line(kind, s.playerNightMode, TmIcons.VolumeDown, if (host.nightMode()) s.playerNightModeOnDetail else s.commonOff)
+            Kind.NightMode -> {
+                val level = host.nightModeLevel()
+                val detail = when (level) {
+                    NightModeLevel.Off -> s.commonOff
+                    NightModeLevel.Light -> s.playerNightModeLight
+                    NightModeLevel.Medium -> s.playerNightModeMedium
+                    NightModeLevel.Strong -> s.playerNightModeStrong
+                }
+                Line(kind, s.playerNightMode, TmIcons.VolumeDown, detail)
+            }
             Kind.EvenVolume -> Line(kind, s.playerEvenVolume, volume, if (host.evenVolume()) s.playerEvenVolumeOnDetail else s.commonOff)
             Kind.SleepTimer -> Line(kind, s.playerSleepTimer, TmIcons.Clock, host.sleepDetail() ?: s.commonOff)
             Kind.AbLoop -> {

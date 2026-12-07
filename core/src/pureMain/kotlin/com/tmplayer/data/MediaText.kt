@@ -49,6 +49,32 @@ object MediaText {
         return inner in VIDEO_EXTENSIONS || EpisodeCopies.markers(piece.base).isNotEmpty() || qualityTags(piece.base).isNotEmpty()
     }
 
+    /** Smallest standalone `.zip` treated as a video container rather than a backup/asset archive. */
+    const val MIN_ZIP_VIDEO_BYTES = 100L * 1024 * 1024
+
+    /**
+     * Whether a document is a video kept inside a ZIP archive (standalone release `.zip` >= 100 MB,
+     * split `.zip.001` set, or multi-disk `.zip` companion), so it surfaces directly in media grids
+     * and folds into logical title versions instead of being hidden in an archives footer.
+     */
+    fun looksLikeVideoArchive(fileName: String, sizeBytes: Long): Boolean {
+        val name = fileName.trim()
+        if (name.isEmpty()) return false
+        val piece = SplitPieces.pieceOf(name)
+        val whole = name.endsWith(".zip", ignoreCase = true)
+        val base = when {
+            piece != null && piece.base.endsWith(".zip", ignoreCase = true) -> piece.base
+            whole -> name
+            else -> return false
+        }
+        val stem = base.dropLast(4)
+        val release = stem.substringAfterLast('.', "").lowercase() in VIDEO_EXTENSIONS ||
+            qualityTags(stem).isNotEmpty() || EpisodeCopies.markers(stem).isNotEmpty() ||
+            MediaName.parse(stem).let { it.year != null || it.episode != null || it.season != null }
+        if (!release) return false
+        return piece != null || sizeBytes >= MIN_ZIP_VIDEO_BYTES
+    }
+
     /**
      * The one marker worth a badge: how sharp the file is.
      *

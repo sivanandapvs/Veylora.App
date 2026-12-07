@@ -115,6 +115,8 @@ data class MediaItem(
     val torBoxName: ParsedName? = null,
     val torBoxTransferName: String = "",
     val torBoxMarkers: String = "",
+    /** Specific entry name when targeting a video inside a multi-video ZIP archive. */
+    val zipEntryName: String? = null,
 ) {
     /**
      * Which byte piece of a cut video this file is, read off its name ([SplitPieces.pieceOf]), or

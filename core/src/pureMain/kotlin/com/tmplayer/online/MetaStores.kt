@@ -32,6 +32,8 @@ interface MetaCacheStore {
      * a cold start finds them. None where a store cannot list them cheaply.
      */
     fun logos(limit: Int): List<Pair<String, LogoAnswer>> = emptyList()
+    fun answers(limit: Int): List<Pair<String, MetaResult>> = emptyList()
+    fun allExtras(limit: Int): List<Pair<String, MetaExtras>> = emptyList()
     fun season(key: String): List<MetaEpisode>?
     fun putSeason(key: String, episodes: List<MetaEpisode>)
     fun image(url: String): CachedImage?

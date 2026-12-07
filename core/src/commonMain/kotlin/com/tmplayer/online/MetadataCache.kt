@@ -23,6 +23,10 @@ class MetadataCache(
     private val imageTtlMs: Long = MAX_TTL_MS,
     /** The most the pictures may take on the disk; the ones fetched longest ago go first past it. */
     private val imageCapBytes: Long = IMAGE_CAP_BYTES,
+    /** Optional durable location for title answers; pictures remain in the evictable cache. */
+    private val answersDir: File? = null,
+    /** Optional durable root for extras, seasons, and logos (so OS cache eviction never wipes metadata). */
+    private val durableDir: File? = null,
 ) : MetaCacheStore {
     init {
         require(foundTtlMs in 1..MAX_TTL_MS && missTtlMs in 1..MAX_TTL_MS && imageTtlMs in 1..MAX_TTL_MS) {
@@ -30,12 +34,13 @@ class MetadataCache(
         }
     }
 
-    private val answers get() = File(dir, "answers")
+    private val durableRoot: File? get() = durableDir ?: answersDir?.parentFile?.let { File(it, "metadata-durable") }
+    private val answers get() = answersDir ?: File(dir, "answers")
     private val images get() = File(dir, "images")
-    private val extras get() = File(dir, "extras")
-    private val seasons get() = File(dir, "seasons")
+    private val extras get() = durableRoot?.let { File(it, "extras") } ?: File(dir, "extras")
+    private val seasons get() = durableRoot?.let { File(it, "seasons") } ?: File(dir, "seasons")
     private val skips get() = File(dir, "skips")
-    private val logos get() = File(dir, "logos")
+    private val logos get() = durableRoot?.let { File(it, "logos") } ?: File(dir, "logos")
 
     /** The pictures' bytes on the disk, counted once and then kept up to date, or -1 before the count. */
     private var imageTotal = -1L
@@ -44,12 +49,17 @@ class MetadataCache(
     @Synchronized
     override fun logo(key: String): LogoAnswer? {
         val file = File(logos, name(key) + ".json")
-        if (!file.isFile) return null
-        val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        val legacy = File(File(dir, "logos"), file.name)
+        val source = if (file.isFile) file else legacy.takeIf { it.isFile } ?: return null
+        val json = runCatching { JSONObject(source.readText()) }.getOrNull() ?: return null
         val url = json.optString("url").ifBlank { null }
         if (now() - json.optLong("saved") > if (url != null) foundTtlMs else missTtlMs) {
-            file.delete()
+            source.delete()
             return null
+        }
+        if (source != file) {
+            logos.mkdirs()
+            if (write(file, json.toString().toByteArray())) source.delete()
         }
         return LogoAnswer(url)
     }
@@ -110,13 +120,19 @@ class MetadataCache(
     @Synchronized
     override fun answer(key: String): MetaResult? {
         val file = File(answers, name(key) + ".json")
-        if (!file.isFile) return null
-        val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        // Read old cache entries lazily, so upgrading does not block startup or rescan the library.
+        val legacy = File(File(dir, "answers"), file.name)
+        val source = if (file.isFile) file else legacy.takeIf { it.isFile } ?: return null
+        val json = runCatching { JSONObject(source.readText()) }.getOrNull() ?: return null
         val info = json.optJSONObject("info")?.let { MetaInfo.fromJson(it) }
         val ttl = if (info != null) foundTtlMs else missTtlMs
         if (!(info != null && key.startsWith("TorBoxIdentity-v1|")) && now() - json.optLong("saved") > ttl) {
-            file.delete()
+            source.delete()
             return null
+        }
+        if (source != file) {
+            answers.mkdirs()
+            if (write(file, json.toString().toByteArray())) source.delete()
         }
         return if (info != null) MetaResult.Found(info) else MetaResult.NoMatch
     }
@@ -134,15 +150,59 @@ class MetadataCache(
         write(File(answers, name(key) + ".json"), json.toString().toByteArray())
     }
 
+    @Synchronized
+    override fun answers(limit: Int): List<Pair<String, MetaResult>> {
+        val primary = answers.listFiles { file -> file.isFile && file.name.endsWith(".json") }.orEmpty().toList()
+        val legacyDir = File(dir, "answers")
+        val secondary = if (legacyDir != answers) legacyDir.listFiles { file -> file.isFile && file.name.endsWith(".json") }.orEmpty().toList() else emptyList()
+        val files = (primary + secondary).distinctBy { it.name }.sortedByDescending { it.lastModified() }
+        val at = now()
+        return files.asSequence()
+            .mapNotNull { file ->
+                val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return@mapNotNull null
+                val key = json.optString("key").ifBlank { null } ?: return@mapNotNull null
+                val info = json.optJSONObject("info")?.let { MetaInfo.fromJson(it) }
+                val ttl = if (info != null) foundTtlMs else missTtlMs
+                if (!(info != null && key.startsWith("TorBoxIdentity-v1|")) && at - json.optLong("saved") > ttl) return@mapNotNull null
+                key to if (info != null) MetaResult.Found(info) else MetaResult.NoMatch
+            }
+            .take(limit)
+            .toList()
+    }
+
+    @Synchronized
+    override fun allExtras(limit: Int): List<Pair<String, MetaExtras>> {
+        val primary = extras.listFiles { file -> file.isFile && file.name.endsWith(".json") }.orEmpty().toList()
+        val legacyDir = File(dir, "extras")
+        val secondary = if (legacyDir != extras) legacyDir.listFiles { file -> file.isFile && file.name.endsWith(".json") }.orEmpty().toList() else emptyList()
+        val files = (primary + secondary).distinctBy { it.name }.sortedByDescending { it.lastModified() }
+        val at = now()
+        return files.asSequence()
+            .mapNotNull { file ->
+                val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return@mapNotNull null
+                val key = json.optString("key").ifBlank { null } ?: return@mapNotNull null
+                if (at - json.optLong("saved") > foundTtlMs) return@mapNotNull null
+                val parsed = json.optJSONObject("extras")?.let { MetaExtras.fromJson(it) } ?: return@mapNotNull null
+                key to parsed
+            }
+            .take(limit)
+            .toList()
+    }
+
     /** A detail page's extras learnt within [foundTtlMs], by [OnlineMetadata]'s extras key. */
     @Synchronized
     override fun extras(key: String): MetaExtras? {
         val file = File(extras, name(key) + ".json")
-        if (!file.isFile) return null
-        val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        val legacy = File(File(dir, "extras"), file.name)
+        val source = if (file.isFile) file else legacy.takeIf { it.isFile } ?: return null
+        val json = runCatching { JSONObject(source.readText()) }.getOrNull() ?: return null
         if (now() - json.optLong("saved") > foundTtlMs) {
-            file.delete()
+            source.delete()
             return null
+        }
+        if (source != file) {
+            extras.mkdirs()
+            if (write(file, json.toString().toByteArray())) source.delete()
         }
         return json.optJSONObject("extras")?.let { MetaExtras.fromJson(it) }
     }
@@ -161,13 +221,18 @@ class MetadataCache(
     @Synchronized
     override fun season(key: String): List<MetaEpisode>? {
         val file = File(seasons, name(key) + ".json")
-        if (!file.isFile) return null
-        val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        val legacy = File(File(dir, "seasons"), file.name)
+        val source = if (file.isFile) file else legacy.takeIf { it.isFile } ?: return null
+        val json = runCatching { JSONObject(source.readText()) }.getOrNull() ?: return null
         if (now() - json.optLong("saved") > SEASON_TTL_MS) {
-            file.delete()
+            source.delete()
             return null
         }
         val list = json.optJSONArray("episodes") ?: return null
+        if (source != file) {
+            seasons.mkdirs()
+            if (write(file, json.toString().toByteArray())) source.delete()
+        }
         return MetaSeasonJson.fromJson(list)
     }
 
@@ -185,7 +250,7 @@ class MetadataCache(
         val file = File(images, name(url))
         if (!file.isFile) return null
         if (now() - file.lastModified() > imageTtlMs) {
-            file.delete()
+            if (file.delete()) imageTotal = -1
             return null
         }
         return file
@@ -195,6 +260,9 @@ class MetadataCache(
     override fun putImage(url: String, bytes: ByteArray): File {
         images.mkdirs()
         val file = File(images, name(url))
+        // Replacing an existing image changes the total by the difference, not its full size.
+        // Recount on the next trim so overwrites and external cache removal cannot inflate it.
+        if (file.exists()) imageTotal = -1
         // The picture is read back from this file, so here a failed write is the caller's to know.
         if (!write(file, bytes)) throw java.io.IOException("The picture could not be cached")
         file.setLastModified(now())
@@ -230,6 +298,8 @@ class MetadataCache(
     /** Every entry past its TTL, deleted. Run once at start, off the main thread. */
     @Synchronized
     override fun prune() {
+        // Pruning can remove images outside trimImages; force a fresh disk count afterwards.
+        imageTotal = -1
         answers.listFiles()?.forEach { f ->
             val json = runCatching { JSONObject(f.readText()) }.getOrNull()
             if (json?.has("info") == true && json.optString("key").startsWith("TorBoxIdentity-v1|")) return@forEach
@@ -250,7 +320,9 @@ class MetadataCache(
 
     /** What the cache holds on the disk, in bytes. */
     @Synchronized
-    override fun bytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    override fun bytes(): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } +
+        (answersDir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L) +
+        (durableRoot?.takeIf { it != answersDir }?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L)
 
     /** What the pictures alone take on the disk, in bytes: the posters and backdrops. */
     @Synchronized
@@ -271,6 +343,8 @@ class MetadataCache(
     override fun purge() {
         imageTotal = -1
         dir.deleteRecursively()
+        answersDir?.deleteRecursively()
+        durableRoot?.deleteRecursively()
     }
 
     /**

@@ -249,6 +249,8 @@ class CatalogRepository internal constructor(private val settings: SettingsStore
         }
     }
 
+    suspend fun delete(id: String) = edit(id) { null }
+
     suspend fun addTitle(id: String, title: CatalogTitle) = edit(id) { catalog ->
         if (!supports(catalog.type, title.type)) catalog
         else if (title.sourceKey.isBlank()) catalog.copy(references = catalog.references + (title.workKey to title))

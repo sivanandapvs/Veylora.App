@@ -1265,10 +1265,33 @@ class OnlineMetadata(
      * The logo answers kept on the disk are read into memory first ([warmLogos]).
      */
     suspend fun warmUp() {
+        warmAnswers()
+        warmExtras()
         warmLogos()
         if (!store.now.enabled) return
         listOf("https://api.themoviedb.org/3/", "https://image.tmdb.org/t/p/w92/").forEach { url ->
             runCatching { http.send(HttpRequest("HEAD", url, mapOf("User-Agent" to userAgent))) }
+        }
+    }
+
+    private var answersWarm = false
+    private var extrasWarm = false
+
+    /** Populates [memory] from durable disk cache on startup so offline browsing has zero cold-start flicker. */
+    fun warmAnswers() {
+        if (answersWarm) return
+        answersWarm = true
+        runCatching { cache.answers(MEMORY_ENTRIES) }.getOrNull()?.asReversed()?.forEach { (key, answer) ->
+            memory.locked { if (this[key] == null) this[key] = answer }
+        }
+    }
+
+    /** Populates [extrasMemory] from durable disk cache on startup so cached ratings, genres & providers stay hot offline. */
+    fun warmExtras() {
+        if (extrasWarm) return
+        extrasWarm = true
+        runCatching { cache.allExtras(EXTRAS_MEMORY_ENTRIES) }.getOrNull()?.asReversed()?.forEach { (key, value) ->
+            extrasMemory.locked { if (this[key] == null) this[key] = value }
         }
     }
 
@@ -1383,17 +1406,13 @@ class OnlineMetadata(
         private const val DAY_MS = 24L * 60 * 60 * 1000
         /** Pictures fetched at once: a row's worth on screen, and few enough to leave the video its line. */
         const val IMAGE_PARALLEL = 6
-        private const val MEMORY_ENTRIES = 600
+        private const val MEMORY_ENTRIES = 2_000
 
         /** Pickers' lists kept for this run: a few dozen opened by hand, never a tile's. */
         private const val CHOICES_MEMORY_ENTRIES = 24
 
-        /**
-         * A screen or two of Home's tiles: each holds a cast list and a recommendation list, a few
-         * kilobytes. [matched] reads the runtime from here for every tile whose year is missing,
-         * and at 24 a scroll down Home and back read them all from the disk again.
-         */
-        private const val EXTRAS_MEMORY_ENTRIES = 96
+        /** Warm in-memory extras budget for Home & Catalog scrolling without disk reads. */
+        private const val EXTRAS_MEMORY_ENTRIES = 300
 
         /** Cards' scores ([cachedCardScore]): a score or a "none" each, so thousands cost little. */
         private const val CARD_SCORE_ENTRIES = 4_096

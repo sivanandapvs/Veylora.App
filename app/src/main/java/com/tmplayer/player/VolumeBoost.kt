@@ -48,9 +48,16 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
     @Volatile
     var enabled: Boolean = false
 
-    /** Night mode. Set from the main thread, read on the playback thread, like [enabled]. */
+    /** Night mode for sound. Keeping `night` in sync preserves all legacy toggle callers. */
     @Volatile
-    var night: Boolean = false
+    var nightLevel: NightModeLevel = NightModeLevel.Off
+
+    /** Legacy Night mode boolean property synchronized with [nightLevel]. */
+    var night: Boolean
+        get() = nightLevel.isEnabled
+        set(value) {
+            nightLevel = if (value) NightModeLevel.Medium else NightModeLevel.Off
+        }
 
     /** Even out volume. Set from the main thread, read on the playback thread, like [enabled]. */
     @Volatile
@@ -103,7 +110,7 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         val rate = inputAudioFormat.sampleRate.toFloat()
         attack = coefficient(ATTACK_SECONDS, rate)
         release = coefficient(RELEASE_SECONDS, rate)
-        rampStep = (BOOST * NIGHT_GAIN - 1f) / (RAMP_SECONDS * rate)
+        rampStep = (BOOST * NightModeLevel.Strong.makeupDb.let { 10f.pow(it / 20f) } - 1f) / (RAMP_SECONDS * rate)
         loudnessStep = coefficient(LEVEL_SECONDS, rate)
         levelRise = coefficient(LEVEL_RISE_SECONDS, rate)
         levelFall = coefficient(LEVEL_FALL_SECONDS, rate)
@@ -116,7 +123,8 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         val out = replaceOutputBuffer(remaining)
-        val night = night
+        val activeNightLevel = nightLevel
+        val night = activeNightLevel.isEnabled
         val level = level
         // The leveller's lift eases back to 1 when Even out volume is turned off, but in floats it
         // stalls a hair above (about 1.001), and the copy below never ran again: every sample went
@@ -143,12 +151,20 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         }
         // The views above read without moving the buffer: it is consumed here, as before.
         input.position(input.position() + frames * inputAudioFormat.bytesPerFrame)
-        val target = targetGain(enabled, night)
+        val target = targetGain(enabled, activeNightLevel)
         // Even out volume alone keeps the track's own dynamics: only the very top of the range,
         // which its lift or a surround fold may push past full scale, is held back.
         val levelOnly = !enabled && !night
-        val threshold = if (night) NIGHT_THRESHOLD else if (levelOnly) LEVEL_THRESHOLD else THRESHOLD
-        val ratio = if (night) NIGHT_RATIO else if (levelOnly) LEVEL_RATIO else RATIO
+        val threshold = when {
+            night -> nightThresholdFor(activeNightLevel)
+            levelOnly -> LEVEL_THRESHOLD
+            else -> THRESHOLD
+        }
+        val ratio = when {
+            night -> activeNightLevel.ratio
+            levelOnly -> LEVEL_RATIO
+            else -> RATIO
+        }
         var at = 0
         repeat(frames) {
             gain = if (gain < target) minOf(target, gain + rampStep) else maxOf(target, gain - rampStep)
@@ -169,19 +185,19 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
             levelCountdown--
             val wanted = if (level) levelWanted else 1f
             levelGain += (if (wanted > levelGain) levelRise else levelFall) * (wanted - levelGain)
-            val lift = gain * levelGain
+            // Noise-floor fade for Night Mode: smoothly attenuates extra dialogue makeup below -50..-65 dBFS so room hiss is not inflated.
+            val noiseFade = if (night) noiseFloorFactor(peak) else 1f
+            val lift = (1f + (gain - 1f) * noiseFade) * levelGain
             peak *= lift
             envelope += (if (peak > envelope) attack else release) * (peak - envelope)
             val squeeze = squeeze(envelope, threshold, ratio)
-            val scale = lift * squeeze
-            // The frame's loudest sample, scaled, is the most any of them reaches: a frame that
-            // stays clear of full scale (nearly all of them) needs no clamp per sample. The margin
-            // covers the rounding of multiplying in another order.
-            if (peak * squeeze < CLAMP_FREE) {
+            val peakLimit = if (peak * squeeze > PEAK_CEILING) PEAK_CEILING / (peak * squeeze) else 1f
+            val scale = lift * squeeze * peakLimit
+            if (peak * squeeze * peakLimit < CLAMP_FREE) {
                 for (c in 0 until channels) buffer[at + c] *= scale
             } else {
                 for (c in 0 until channels) {
-                    buffer[at + c] = (buffer[at + c] * scale).coerceIn(-1f, 1f)
+                    buffer[at + c] = (buffer[at + c] * scale).coerceIn(-PEAK_CEILING, PEAK_CEILING)
                 }
             }
             at += channels
@@ -258,9 +274,37 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         fun levelFor(meanSquare: Float): Float =
             if (meanSquare <= 0f) LEVEL_MAX else kotlin.math.sqrt(LEVEL_TARGET_SQUARE / meanSquare).coerceIn(1f, LEVEL_MAX)
 
+        /** About -0.5 dBFS soft PeakLimiter ceiling. */
+        const val PEAK_CEILING = 0.944f
+        private const val NOISE_FLOOR_LOW = 0.00056f   // ~ -65 dBFS
+        private const val NOISE_FLOOR_HIGH = 0.00316f  // ~ -50 dBFS
+
         /** The gain the ramp walks towards for these switches. */
         fun targetGain(boost: Boolean, night: Boolean): Float =
-            (if (boost) BOOST else 1f) * (if (night) NIGHT_GAIN else 1f)
+            targetGain(boost, if (night) NightModeLevel.Medium else NightModeLevel.Off)
+
+        fun targetGain(boost: Boolean, level: NightModeLevel): Float {
+            val nightGain = when (level) {
+                NightModeLevel.Off -> 1f
+                NightModeLevel.Light -> 1.995f   // +6 dB
+                NightModeLevel.Medium -> 3.162f  // +10 dB
+                NightModeLevel.Strong -> 5.623f  // +15 dB
+            }
+            return (if (boost) BOOST else 1f) * nightGain
+        }
+
+        private fun nightThresholdFor(level: NightModeLevel): Float = when (level) {
+            NightModeLevel.Off -> THRESHOLD
+            NightModeLevel.Light -> 0.125f   // -18 dBFS
+            NightModeLevel.Medium -> 0.079f  // -22 dBFS
+            NightModeLevel.Strong -> 0.050f  // -26 dBFS
+        }
+
+        private fun noiseFloorFactor(rawPeak: Float): Float = when {
+            rawPeak <= NOISE_FLOOR_LOW -> 0f
+            rawPeak >= NOISE_FLOOR_HIGH -> 1f
+            else -> (rawPeak - NOISE_FLOOR_LOW) / (NOISE_FLOOR_HIGH - NOISE_FLOOR_LOW)
+        }
 
         /** What a level of [envelope] is multiplied by: 1 below [threshold], [ratio] to one above. */
         fun squeeze(envelope: Float, threshold: Float, ratio: Float): Float =
@@ -270,11 +314,16 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
          * Where a steady level [input] (full scale units) comes out once the compressor has
          * settled on it, for the tests and the sentence above.
          */
-        fun settledOutput(input: Float, boost: Boolean, night: Boolean): Float {
-            val lifted = input * targetGain(boost, night)
-            val threshold = if (night) NIGHT_THRESHOLD else THRESHOLD
-            val ratio = if (night) NIGHT_RATIO else RATIO
-            return (lifted * squeeze(lifted, threshold, ratio)).coerceAtMost(1f)
+        fun settledOutput(input: Float, boost: Boolean, night: Boolean): Float =
+            settledOutput(input, boost, if (night) NightModeLevel.Medium else NightModeLevel.Off)
+
+        fun settledOutput(input: Float, boost: Boolean, level: NightModeLevel): Float {
+            val noiseFade = if (level.isEnabled) noiseFloorFactor(abs(input)) else 1f
+            val lift = 1f + (targetGain(boost, level) - 1f) * noiseFade
+            val lifted = input * lift
+            val threshold = if (level.isEnabled) nightThresholdFor(level) else THRESHOLD
+            val ratio = if (level.isEnabled) level.ratio else RATIO
+            return (lifted * squeeze(lifted, threshold, ratio)).coerceAtMost(PEAK_CEILING)
         }
 
         private const val ATTACK_SECONDS = 0.005f
