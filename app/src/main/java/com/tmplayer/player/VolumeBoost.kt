@@ -48,15 +48,23 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
     @Volatile
     var enabled: Boolean = false
 
-    /** Night mode for sound. Keeping `night` in sync preserves all legacy toggle callers. */
     @Volatile
+    private var legacyNightMode: Boolean = false
+
+    /** Night mode for sound. Keeping `night` in sync preserves all legacy toggle callers. */
+    @field:Volatile
     var nightLevel: NightModeLevel = NightModeLevel.Off
+        set(value) {
+            field = value
+            legacyNightMode = false
+        }
 
     /** Legacy Night mode boolean property synchronized with [nightLevel]. */
     var night: Boolean
         get() = nightLevel.isEnabled
         set(value) {
             nightLevel = if (value) NightModeLevel.Medium else NightModeLevel.Off
+            legacyNightMode = value
         }
 
     /** Even out volume. Set from the main thread, read on the playback thread, like [enabled]. */
@@ -124,6 +132,7 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
         val out = replaceOutputBuffer(remaining)
         val activeNightLevel = nightLevel
+        val legacyNight = legacyNightMode && activeNightLevel.isEnabled
         val night = activeNightLevel.isEnabled
         val level = level
         // The leveller's lift eases back to 1 when Even out volume is turned off, but in floats it
@@ -151,16 +160,18 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
         }
         // The views above read without moving the buffer: it is consumed here, as before.
         input.position(input.position() + frames * inputAudioFormat.bytesPerFrame)
-        val target = targetGain(enabled, activeNightLevel)
+        val target = if (legacyNight) targetGain(enabled, night = true) else targetGain(enabled, activeNightLevel)
         // Even out volume alone keeps the track's own dynamics: only the very top of the range,
         // which its lift or a surround fold may push past full scale, is held back.
         val levelOnly = !enabled && !night
         val threshold = when {
+            legacyNight -> NIGHT_THRESHOLD
             night -> nightThresholdFor(activeNightLevel)
             levelOnly -> LEVEL_THRESHOLD
             else -> THRESHOLD
         }
         val ratio = when {
+            legacyNight -> NIGHT_RATIO
             night -> activeNightLevel.ratio
             levelOnly -> LEVEL_RATIO
             else -> RATIO
@@ -281,7 +292,7 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
 
         /** The gain the ramp walks towards for these switches. */
         fun targetGain(boost: Boolean, night: Boolean): Float =
-            targetGain(boost, if (night) NightModeLevel.Medium else NightModeLevel.Off)
+            (if (boost) BOOST else 1f) * (if (night) NIGHT_GAIN else 1f)
 
         fun targetGain(boost: Boolean, level: NightModeLevel): Float {
             val nightGain = when (level) {
@@ -295,9 +306,9 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
 
         private fun nightThresholdFor(level: NightModeLevel): Float = when (level) {
             NightModeLevel.Off -> THRESHOLD
-            NightModeLevel.Light -> 0.125f   // -18 dBFS
-            NightModeLevel.Medium -> 0.079f  // -22 dBFS
-            NightModeLevel.Strong -> 0.050f  // -26 dBFS
+            NightModeLevel.Light -> 0.501f   // -12 dBFS pre-gain -> -6 dBFS post-gain
+            NightModeLevel.Medium -> 0.562f  // -15 dBFS pre-gain -> -5 dBFS post-gain
+            NightModeLevel.Strong -> 0.562f  // -20 dBFS pre-gain -> -5 dBFS post-gain
         }
 
         private fun noiseFloorFactor(rawPeak: Float): Float = when {
@@ -314,8 +325,14 @@ class VolumeBoostProcessor : BaseAudioProcessor() {
          * Where a steady level [input] (full scale units) comes out once the compressor has
          * settled on it, for the tests and the sentence above.
          */
-        fun settledOutput(input: Float, boost: Boolean, night: Boolean): Float =
-            settledOutput(input, boost, if (night) NightModeLevel.Medium else NightModeLevel.Off)
+        fun settledOutput(input: Float, boost: Boolean, night: Boolean): Float {
+            val noiseFade = if (night) noiseFloorFactor(abs(input)) else 1f
+            val lift = 1f + (targetGain(boost, night) - 1f) * noiseFade
+            val lifted = input * lift
+            val threshold = if (night) NIGHT_THRESHOLD else THRESHOLD
+            val ratio = if (night) NIGHT_RATIO else RATIO
+            return (lifted * squeeze(lifted, threshold, ratio)).coerceAtMost(PEAK_CEILING)
+        }
 
         fun settledOutput(input: Float, boost: Boolean, level: NightModeLevel): Float {
             val noiseFade = if (level.isEnabled) noiseFloorFactor(abs(input)) else 1f
